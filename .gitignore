@@ -32,3 +32,4 @@ build_artifacts
 *.whl
 py_bind/optv/optv/*.h
 py_bind/uv.lock
+uv.lock
