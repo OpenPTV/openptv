@@ -7,12 +7,16 @@ small for the problem.
 import unittest
 import numpy as np
 
-from optv.memory import set_memory_limit, get_memory_limit, physical_memory
+import warnings
+from optv.memory import set_memory_limit, get_memory_limit, \
+    physical_memory, available_memory
 from optv.parameters import ControlParams, TargetParams, VolumeParams
 from optv.calibration import Calibration
 from optv.segmentation import target_recognition
 from optv.tracking_framebuf import TargetArray
-from optv.correspondences import MatchedCoords, correspondences
+from optv.correspondences import MatchedCoords, correspondences, \
+    set_candidate_limit, get_candidate_limit, candidate_stats, \
+    CandidateLimitWarning
 from optv.imgcoord import image_coordinates
 from optv.transforms import convert_arr_metric_to_pixel
 
@@ -22,12 +26,14 @@ class TestMemoryLimit(unittest.TestCase):
         set_memory_limit(None)
 
     def test_default_limit(self):
-        phys = physical_memory()
+        """The automatic limit follows available memory, up to 75% of all."""
+        phys, avail = physical_memory(), available_memory()
         limit = get_memory_limit()
-        if phys:
-            self.assertAlmostEqual(limit / phys, 0.75, places=2)
-        else:
-            self.assertIsNone(limit)
+        self.assertGreater(phys, 0)
+        self.assertTrue(0 < avail <= phys)
+        expected = max(min(0.75*phys, 0.9*avail), 256*2**20)
+        # Other programs allocate and free between the two readings.
+        self.assertLess(abs(limit - expected), 0.05*phys)
 
     def test_set_and_reset(self):
         set_memory_limit(123456789)
@@ -88,6 +94,7 @@ class TestManyTargets(unittest.TestCase):
 class TestCorrespMemory(unittest.TestCase):
     def tearDown(self):
         set_memory_limit(None)
+        set_candidate_limit(None)
 
     def _scene(self):
         cpar = ControlParams(4)
@@ -135,6 +142,40 @@ class TestCorrespMemory(unittest.TestCase):
         _, _, num_targs = correspondences(
             img_pts, corrected, cals, vpar, cpar)
         self.assertEqual(num_targs, 16)
+
+    def test_candidate_limit(self):
+        """Dropping candidates is optional, and never silent."""
+        self.assertIsNone(get_candidate_limit())
+        for bad in (1, 0, -3):
+            self.assertRaises(ValueError, set_candidate_limit, bad)
+        
+        # A wide search zone makes many targets candidates.
+        scene = self._scene()
+        scene[3].set_eps0(100.)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            correspondences(*scene)
+        stats = candidate_stats()
+        self.assertEqual(stats['searches'], 16*6)
+        self.assertEqual(stats['truncated'], 0)
+        self.assertIsNone(stats['limit'])
+        self.assertGreater(stats['max_found'], 3)
+        self.assertGreater(stats['mean_found'], 3)
+        
+        set_candidate_limit(3)
+        self.assertEqual(get_candidate_limit(), 3)
+        with self.assertWarns(CandidateLimitWarning) as ctx:
+            correspondences(*scene)
+        self.assertIn("limit of 3", str(ctx.warning))
+        limited = candidate_stats()
+        self.assertGreater(limited['truncated'], 0)
+        self.assertEqual(limited['max_found'], stats['max_found'])
+        
+        # The warning doesn't stick to calls that drop nothing.
+        set_candidate_limit(None)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            correspondences(*scene)
 
 
 if __name__ == '__main__':

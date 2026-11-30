@@ -516,6 +516,121 @@ START_TEST(test_correspondences_memory_budget)
 }
 END_TEST
 
+START_TEST(test_candidate_limit)
+{
+    frame *frm;
+    Calibration *calib[4];
+    volume_par *vpar;
+    control_par *cpar;
+    coord_2d **corrected;
+    correspond *full[4][4], *lim[4][4];
+    int limit, c1, c2, i, j, k, better, kept, checked = 0;
+    const candidate_stats *st = get_candidate_stats();
+    size_t reserved_before = optv_mem_reserved();
+    
+    fail_if((cpar = read_control_par("testing_fodder/parameters/ptv.par"))== 0);
+    fail_if((vpar = read_volume_par("testing_fodder/parameters/criteria.par"))==0);
+    cpar->mm->n2[0] = 1.0001;
+    cpar->mm->n3 = 1.0001;
+    read_all_calibration(calib, cpar);
+    frm = generate_test_set(calib, cpar, vpar);
+    corrected = correct_frame(frm, calib, cpar, 0.0001);
+    vpar->eps0 = 100.; /* everything is a candidate */
+    
+    /* Give targets different grades, else any choice is as good. */
+    for (c1 = 0; c1 < 4; c1++) for (i = 0; i < 16; i++)
+        frm->targets[c1][i].sumg = 10 + (7*i) % 16;
+    
+    set_candidate_limit(1);
+    fail_unless(get_candidate_limit() == 2, "1 fakes unambiguous matches");
+    set_candidate_limit(-5);
+    fail_unless(get_candidate_limit() == 0);
+    
+    safely_allocate_adjacency_lists(full, 4, frm->num_targets);
+    fail_unless(match_pairs(full, corrected, frm, vpar, cpar, calib));
+    fail_unless(st->searches == 16*6 && st->truncated == 0);
+    fail_unless(st->max_found > 4);
+    fail_unless(optv_last_warning()[0] == '\0');
+    
+    for (limit = 2; limit <= 4; limit++) {
+        set_candidate_limit(limit);
+        safely_allocate_adjacency_lists(lim, 4, frm->num_targets);
+        fail_unless(match_pairs(lim, corrected, frm, vpar, cpar, calib));
+        fail_unless(st->truncated > 0 && st->limit == limit);
+        fail_unless(optv_last_warning()[0] != '\0');
+        
+        for (c1 = 0; c1 < 3; c1++) for (c2 = c1 + 1; c2 < 4; c2++) 
+        for (i = 0; i < 16; i++) {
+            correspond *f = &full[c1][c2][i], *l = &lim[c1][c2][i];
+            fail_unless(l->n == (f->n < limit ? f->n : limit));
+            
+            /* Exactly those with fewer than `limit` better ones are kept. */
+            for (j = 0; j < f->n; j++) {
+                better = kept = 0;
+                for (k = 0; k < f->n; k++)
+                    better += f->corr[k]*f->dist[j] > f->corr[j]*f->dist[k] ||
+                        (f->corr[k]*f->dist[j] == f->corr[j]*f->dist[k] && 
+                         f->p2[k] < f->p2[j]);
+                for (k = 0; k < l->n; k++)
+                    kept += l->p2[k] == f->p2[j] && l->corr[k] == f->corr[j]
+                        && l->dist[k] == f->dist[j];
+                fail_unless(kept == (better < limit));
+                checked++;
+            }
+            for (k = 1; k < l->n; k++) fail_unless(l->p2[k-1] < l->p2[k]);
+        }
+        deallocate_adjacency_lists(lim, 4, frm->num_targets);
+    }
+    fail_unless(checked > 100);
+    
+    /* A limit that is just enough drops nothing and doesn't warn. */
+    set_candidate_limit(st->max_found);
+    safely_allocate_adjacency_lists(lim, 4, frm->num_targets);
+    fail_unless(match_pairs(lim, corrected, frm, vpar, cpar, calib));
+    fail_unless(st->truncated == 0 && optv_last_warning()[0] == '\0');
+    deallocate_adjacency_lists(lim, 4, frm->num_targets);
+    
+    /* Without a limit again: no leftover warning or statistics. */
+    set_candidate_limit(0);
+    deallocate_adjacency_lists(full, 4, frm->num_targets);
+    safely_allocate_adjacency_lists(full, 4, frm->num_targets);
+    fail_unless(match_pairs(full, corrected, frm, vpar, cpar, calib));
+    fail_unless(st->truncated == 0 && optv_last_warning()[0] == '\0');
+    deallocate_adjacency_lists(full, 4, frm->num_targets);
+    fail_unless(optv_mem_reserved() == reserved_before);
+}
+END_TEST
+
+START_TEST(test_auto_memory_limit)
+{
+    const size_t MB = 1024*1024, NONE = (size_t) -1;
+    
+    /* Idle machine: 75% of physical. Busy one: 90% of what is available. */
+    fail_unless(optv_auto_limit(16000*MB, 15000*MB, 0) == 12000*MB);
+    fail_unless(optv_auto_limit(16000*MB, 4000*MB, 0) == 3600*MB);
+    /* What we hold is not available, but it's ours: not charged twice. */
+    fail_unless(optv_auto_limit(16000*MB, 4000*MB, 2000*MB) == 5600*MB);
+    /* Small problems always run. */
+    fail_unless(optv_auto_limit(16000*MB, 1*MB, 0) == 256*MB);
+    /* Unknowns */
+    fail_unless(optv_auto_limit(16000*MB, NONE, 0) == 12000*MB);
+    fail_unless(optv_auto_limit(0, 4000*MB, 0) == 3600*MB);
+    fail_unless(optv_auto_limit(0, NONE, 0) == NONE);
+    
+    /* The actual machine */
+    optv_set_memory_limit(0);
+    fail_unless(optv_available_memory() > 0);
+    fail_unless(optv_available_memory() <= optv_physical_memory());
+    fail_unless(optv_mem_check(1000, "", ""));
+    fail_unless(!optv_mem_check(optv_physical_memory(), "", ""));
+    optv_clear_error();
+    /* The user's limit overrides free memory. */
+    optv_set_memory_limit(2*optv_physical_memory());
+    fail_unless(optv_mem_check(optv_physical_memory(), "", ""));
+    optv_set_memory_limit(0);
+}
+END_TEST
+
 Suite* corresp_suite(void) {
     Suite *s = suite_create ("Testing correspondences");
 
@@ -538,6 +653,8 @@ Suite* corresp_suite(void) {
     tc = tcase_create ("Calibration target correspondences");
     tcase_add_test(tc, test_correspondences);
     tcase_add_test(tc, test_correspondences_memory_budget);
+    tcase_add_test(tc, test_candidate_limit);
+    tcase_add_test(tc, test_auto_memory_limit);
     suite_add_tcase (s, tc);
     
     tc = tcase_create ("Pairwise matching");

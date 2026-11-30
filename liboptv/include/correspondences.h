@@ -47,6 +47,27 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
     int match_counts[]);
 
 
+/* Optional limit on the number of match candidates kept for each target in
+   each other camera. There is none by default. It bounds the memory and the
+   run time of dense scenes, at the price of possibly losing matches: the best
+   candidates are kept, and optv_last_warning() tells when some were dropped. 
+   0 means no limit. Otherwise it is at least 2, because a target left with one
+   candidate would be taken for an unambiguous match. */
+void set_candidate_limit(int limit);
+int get_candidate_limit(void);
+
+/* What the last call of match_pairs() or correspondences() found, as a help in
+   choosing the limit. A search is of one target in one other camera. */
+typedef struct {
+    int limit;           /* in effect during the call */
+    int searches;        /* number of searches done */
+    int truncated;       /* searches that dropped candidates */
+    int max_found;       /* most candidates found by a search */
+    double total_found;  /* candidates found by all searches together */
+} candidate_stats;
+
+const candidate_stats *get_candidate_stats(void);
+
 /* subcomponents of correspondences, may be separately useful. */
 int** safely_allocate_target_usage_marks(int num_cams, int max_targets);
 void deallocate_target_usage_marks(int** tusage, int num_cams);

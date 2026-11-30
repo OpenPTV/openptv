@@ -16,6 +16,7 @@ Description:	       	establishment of correspondences for 2/3/4 cameras
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "correspondences.h"
 #include "optv_mem.h"
 
@@ -506,6 +507,30 @@ int consistent_pair_matching(correspond *list[4][4], int num_cams,
 /*         Other components of the correspondence process                   */
 /****************************************************************************/
 
+static int candidate_limit = 0;
+static candidate_stats cand_stats = {0, 0, 0, 0, 0.0};
+
+void set_candidate_limit(int limit) {
+    candidate_limit = (limit <= 0) ? 0 : ((limit < 2) ? 2 : limit);
+}
+int get_candidate_limit(void) { return candidate_limit; }
+const candidate_stats *get_candidate_stats(void) { return &cand_stats; }
+
+/* Best first. This is the grade corr/dist by which matches are accepted and
+   ranked, written without division because dist may be 0. */
+static int compare_grade(const void *a, const void *b) {
+    const candidate *c1 = (const candidate *) a, *c2 = (const candidate *) b;
+    double g1 = c1->corr * c2->tol, g2 = c2->corr * c1->tol;
+    
+    if (g1 != g2) return (g1 > g2) ? -1 : 1;
+    return (c1->pnr > c2->pnr) - (c1->pnr < c2->pnr);
+}
+
+static int compare_pnr(const void *a, const void *b) {
+    const candidate *c1 = (const candidate *) a, *c2 = (const candidate *) b;
+    return (c1->pnr > c2->pnr) - (c1->pnr < c2->pnr);
+}
+
 /*  match_pairs() finds for each target in each source camera the candidate
     targets for correspondence on the other cameras by projecting epipolar 
     lines.
@@ -528,6 +553,10 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
     double xa12, ya12, xb12, yb12; /* Epipolar line edges */
     candidate *cand;
     correspond *item;
+    
+    memset(&cand_stats, 0, sizeof(cand_stats));
+    cand_stats.limit = candidate_limit;
+    optv_clear_warning();
     
     /* A target cannot have more candidates than there are targets in the
        other image, so this scratch space can never overflow. */
@@ -565,9 +594,20 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
                     frm->targets[i1][pt1].ny, frm->targets[i1][pt1].sumg, cand, 
                     vpar, cpar, calib[i2]);
                 
+                cand_stats.searches++;
                 if (count <= 0) {
                     item->n = 0;
                     continue;
+                }
+                cand_stats.total_found += count;
+                if (count > cand_stats.max_found) cand_stats.max_found = count;
+                
+                /* Keep the best, in the order that they were found. */
+                if (cand_stats.limit > 0 && count > cand_stats.limit) {
+                    cand_stats.truncated++;
+                    qsort(cand, count, sizeof(candidate), compare_grade);
+                    count = cand_stats.limit;
+                    qsort(cand, count, sizeof(candidate), compare_pnr);
                 }
                 
                 /* Store exactly the candidates found. The budget check is
@@ -578,7 +618,8 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
                         "Reduce the epipolar search zone (volume parameters "
                         "eps0 / the observed volume size), tighten the "
                         "candidate similarity limits (cn, cnx, cny, csumg), "
-                        "or reduce the number of detected targets.")) 
+                        "reduce the number of detected targets, or set a "
+                        "limit on candidates (set_candidate_limit).")) 
                 {
                     free(cand);
                     return 0;
@@ -612,6 +653,19 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
     }
     
     free(cand);
+    
+    if (cand_stats.truncated > 0) {
+        optv_set_warning("The candidate limit of %d dropped match candidates "
+            "in %d of %d searches (%.1f%%), so matches may be missing or "
+            "different. Searches found up to %d candidates, %.1f on average. "
+            "Raise the limit, or reduce the number of candidates: a smaller "
+            "epipolar search zone (eps0, observed volume) or stricter "
+            "similarity limits (cn, cnx, cny, csumg).", 
+            cand_stats.limit, cand_stats.truncated, cand_stats.searches,
+            100.0 * cand_stats.truncated / cand_stats.searches, 
+            cand_stats.max_found, 
+            cand_stats.total_found / cand_stats.searches);
+    }
     return 1;
 }
 
@@ -703,8 +757,9 @@ static int grow_scratch(n_tupel **scratch, int *scratch_size, size_t *reserved)
         "Dense images produce very many candidate matches. Reduce the "
         "epipolar search zone (volume parameters eps0 / the observed volume "
         "size), tighten the candidate similarity limits (cn, cnx, cny, "
-        "csumg), raise the minimal correspondence grade (corrmin), or reduce "
-        "the number of detected targets."))
+        "csumg), raise the minimal correspondence grade (corrmin), reduce "
+        "the number of detected targets, or set a limit on candidates "
+        "(set_candidate_limit)."))
         return 0;
     
     tmp = (n_tupel *) realloc(*scratch, (size_t) new_size * sizeof(n_tupel));

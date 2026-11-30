@@ -17,13 +17,58 @@ ITYPE = np.intp  # Add explicit integer type
 ctypedef np.float64_t DTYPE_t
 ctypedef np.intp_t ITYPE_t  # Add integer type definition
 
-from optv.memory cimport optv_clear_error, optv_last_error
+import warnings
+
+from optv.memory cimport optv_clear_error, optv_last_error, optv_last_warning
 from optv.transforms cimport pixel_to_metric, dist_to_flat
 from optv.parameters cimport ControlParams, VolumeParams
 from optv.calibration cimport Calibration
 from optv.orientation cimport COORD_UNUSED
 from optv.tracking_framebuf cimport TargetArray, Target, target, frame, \
     PT_UNUSED, CORRES_NONE
+
+class CandidateLimitWarning(RuntimeWarning):
+    """Match candidates were dropped because of set_candidate_limit()."""
+
+def set_candidate_limit(limit=None):
+    """
+    Limits the number of match candidates kept for each target in each other 
+    camera, which bounds the memory and the run time of correspondences() in 
+    dense scenes. The best candidates are kept, but matches may be lost. When
+    candidates are dropped, correspondences() issues a CandidateLimitWarning.
+    
+    Arguments:
+    limit - at least 2 (a target left with one candidate would be taken for an
+        unambiguous match). None removes the limit, which is the default.
+    """
+    if limit is None:
+        c_set_candidate_limit(0)
+        return
+    if limit < 2:
+        raise ValueError("The candidate limit must be at least 2, or None.")
+    c_set_candidate_limit(limit)
+
+def get_candidate_limit():
+    """Returns the limit set by set_candidate_limit(), None if there is none."""
+    return c_get_candidate_limit() or None
+
+def candidate_stats():
+    """
+    Returns a dictionary describing the match candidates found by the last call
+    of correspondences(), including one that raised MemoryError. It helps in
+    choosing a limit. A search is of one target in one other camera.
+    
+    Keys: limit (None if there was none), searches, truncated (number of 
+    searches that dropped candidates), max_found, mean_found.
+    """
+    cdef const candidate_stats_t *st = get_candidate_stats()
+    return {
+        'limit': st.limit or None, 
+        'searches': st.searches,
+        'truncated': st.truncated, 
+        'max_found': st.max_found,
+        'mean_found': st.total_found / st.searches if st.searches > 0 else 0.
+    }
 
 cdef class MatchedCoords:
     """
@@ -237,6 +282,10 @@ def correspondences(list img_pts, list flat_coords, list cals,
     free(corrected)
     free(match_counts)
     free(corresp_buf) # Note this for future returning of correspondences.
+    
+    if optv_last_warning()[0] != 0:
+        warnings.warn(optv_last_warning().decode('utf-8', 'replace'), 
+            CandidateLimitWarning)
     
     return sorted_pos, sorted_corresp, num_targs
 

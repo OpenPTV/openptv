@@ -7,8 +7,10 @@
    a budget. When they do not, the operation fails cleanly and
    optv_last_error() holds a human readable message that says what to reduce.
 
-   The budget defaults to 75% of physical memory. Override it with
-   optv_set_memory_limit() or the OPTV_MEMORY_LIMIT_MB environment variable.
+   By default the budget follows the memory that is free at the moment: what
+   the library already reserved plus 90% of the available memory, but no more
+   than 75% of physical memory. Override it with optv_set_memory_limit() or the
+   OPTV_MEMORY_LIMIT_MB environment variable; free memory is then ignored.
 
    Not thread-safe: the error message and the reservation counter are global.
 */
@@ -18,6 +20,9 @@
 #include <stddef.h>
 
 size_t optv_physical_memory(void);        /* bytes, 0 if unknown */
+size_t optv_available_memory(void);       /* bytes that can be allocated without
+                                             swapping, (size_t)-1 if unknown */
+size_t optv_auto_limit(size_t physical, size_t available, size_t reserved);
 void   optv_set_memory_limit(size_t bytes); /* 0 restores the automatic limit */
 size_t optv_get_memory_limit(void);       /* effective limit in bytes;
                                              (size_t)-1 if there is none */
@@ -36,5 +41,11 @@ int    optv_mem_check(size_t bytes, const char *what, const char *hint);
 const char *optv_last_error(void);
 void   optv_set_error(const char *fmt, ...);
 void   optv_clear_error(void);
+
+/* Something the user should know about the last operation although it 
+   succeeded ("" if none), e.g. that match candidates were dropped. */
+const char *optv_last_warning(void);
+void   optv_set_warning(const char *fmt, ...);
+void   optv_clear_warning(void);
 
 #endif

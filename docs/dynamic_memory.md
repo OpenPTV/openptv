@@ -19,11 +19,16 @@ instead of swapping or being killed by the operating system.
 
 ## The memory budget
 
-* Default: 75% of physical memory.
+* Default: what the library already reserved plus 90% of the memory that is
+  available now (free, or reclaimable without swapping), but no more than 75%
+  of physical memory. Container (cgroup) limits are respected on Linux. Never
+  below 256 MB, even if less is available.
 * Python: `optv.memory.set_memory_limit(nbytes)`; `None` restores the default;
   `get_memory_limit()` and `physical_memory()` report the values.
 * C: `optv_set_memory_limit(bytes)` (see `optv_mem.h`).
+  `available_memory()` reports what is free.
 * Environment: `OPTV_MEMORY_LIMIT_MB` (the C/Python setters take precedence).
+* A limit that you set replaces the default; free memory is then ignored.
 
 When a step does not fit, it fails and says what to reduce:
 
@@ -56,6 +61,25 @@ volume parameters), the candidate similarity limits (`cn`, `cnx`, `cny`,
 `csumg`; larger values keep fewer candidates), or the number of detected
 targets (grey value threshold, minimal target sum of grey values).
 
+## Limiting match candidates
+
+There is no limit on the candidates of a target by default. In dense scenes a
+limit bounds memory and run time, at the price of possibly losing matches:
+
+* Python: `optv.correspondences.set_candidate_limit(n)`, `None` to remove. C:
+  `set_candidate_limit(n)`, 0 to remove. `n` is at least 2: a target left with
+  one candidate would be taken for an unambiguous match.
+* The best `n` candidates by `corr/dist` are kept (`master` kept the first 200
+  in scan order).
+* When candidates are dropped, Python issues `CandidateLimitWarning` and C sets
+  `optv_last_warning()`.
+* `candidate_stats()` (C: `get_candidate_stats()`) tells how many candidates
+  the last call found, also after a `MemoryError`.
+
+Run time grows steeply with the limit. Random scene, 4 x 20000 targets, about
+1900 candidates per search: 18 s for a limit of 10, 20 s for 20, over 110 s for
+50. Random points are a worst case, not a model of real data.
+
 ## Known issues
 
 Open on this branch; resolve before merging.
@@ -67,11 +91,15 @@ Open on this branch; resolve before merging.
   Same on `master`.
 * The initial allocation in `frame_init()` / `tr_new()` is neither checked
   against the budget nor checked for NULL.
-* The budget compares against total physical memory, not free memory, and does
-  not count allocator overhead (three small allocations per target and camera
-  pair) or memory held by earlier results.
-* There is no bound on run time: each growth of the clique buffer restarts the
-  search, and very dense scenes can run for a long time within budget.
+* The budget does not count allocator overhead (three small allocations per
+  target and camera pair) or memory held by earlier results.
+* **Run time can be much longer than on `master`, and is unbounded by
+  default.** `master` stopped searching when its clique buffer was full and
+  dropped the rest. Random scene, 4 x 1000 targets: 0.1 s on `master` (with
+  overflow), over 60 s here. The time goes to `four_camera_matching()`. Use
+  `set_candidate_limit()` for dense scenes.
+* The search cannot be interrupted, and each growth of the clique buffer
+  restarts it.
 
 ## Limits that remain
 
