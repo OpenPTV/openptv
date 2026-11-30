@@ -33,7 +33,8 @@ static char last_warning[OPTV_ERR_LEN] = "";
 
 #define MEGABYTE ((size_t) 1024 * 1024)
 
-/* The automatic limit never goes below this: small problems may always run. */
+/* The automatic limit never goes below this (or 25% of physical memory, if that
+   is less): small problems may always run. */
 #define MIN_AUTO_LIMIT (256 * MEGABYTE)
 
 /* Asking the system for available memory is too slow to do on each of the 
@@ -42,44 +43,6 @@ static char last_warning[OPTV_ERR_LEN] = "";
 #define SNAPSHOT_BYTES (64 * MEGABYTE)
 static size_t snap_limit = 0, snap_reserved = 0;
 static time_t snap_time = 0;
-
-size_t optv_physical_memory(void) {
-#if defined(_WIN32)
-    MEMORYSTATUSEX st;
-    st.dwLength = sizeof(st);
-    if (GlobalMemoryStatusEx(&st)) return (size_t) st.ullTotalPhys;
-    return 0;
-#elif defined(OPTV_MACOS)
-    unsigned long long mem = 0;
-    size_t len = sizeof(mem);
-    if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0)
-        return (size_t) mem;
-    return 0;
-#else
-    long pages = sysconf(_SC_PHYS_PAGES), psize = sysconf(_SC_PAGE_SIZE);
-    if (pages > 0 && psize > 0) return (size_t) pages * (size_t) psize;
-    return 0;
-#endif
-}
-
-void optv_set_memory_limit(size_t bytes) { 
-    char buf[32];
-    
-    if (bytes == 0) {
-#if defined(_WIN32)
-        _putenv_s(LIMIT_ENV, "");
-#else
-        unsetenv(LIMIT_ENV);
-#endif
-        return;
-    }
-    snprintf(buf, sizeof(buf), "%zu", bytes);
-#if defined(_WIN32)
-    _putenv_s(LIMIT_ENV, buf);
-#else
-    setenv(LIMIT_ENV, buf, 1);
-#endif
-}
 
 #if !defined(_WIN32) && !defined(OPTV_MACOS)
 #ifndef OPTV_MEMINFO
@@ -123,6 +86,51 @@ static int cgroup_room(const char *max_path, const char *used_path,
     return 1;
 }
 #endif
+
+size_t optv_physical_memory(void) {
+#if defined(_WIN32)
+    MEMORYSTATUSEX st;
+    st.dwLength = sizeof(st);
+    if (GlobalMemoryStatusEx(&st)) return (size_t) st.ullTotalPhys;
+    return 0;
+#elif defined(OPTV_MACOS)
+    unsigned long long mem = 0;
+    size_t len = sizeof(mem);
+    if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0)
+        return (size_t) mem;
+    return 0;
+#else
+    long pages = sysconf(_SC_PHYS_PAGES), psize = sysconf(_SC_PAGE_SIZE);
+    double total = 0, allowed;
+    
+    if (pages > 0 && psize > 0) total = (double) pages * (double) psize;
+    
+    /* In a container only the allowance counts (cgroup v2, or else v1). */
+    if ((read_number(OPTV_CGROUP "/memory.max", NULL, &allowed) ||
+         read_number(OPTV_CGROUP "/memory/memory.limit_in_bytes", NULL, 
+             &allowed)) && (total == 0 || allowed < total)) total = allowed;
+    return (size_t) total;
+#endif
+}
+
+void optv_set_memory_limit(size_t bytes) { 
+    char buf[32];
+    
+    if (bytes == 0) {
+#if defined(_WIN32)
+        _putenv_s(LIMIT_ENV, "");
+#else
+        unsetenv(LIMIT_ENV);
+#endif
+        return;
+    }
+    snprintf(buf, sizeof(buf), "%zu", bytes);
+#if defined(_WIN32)
+    _putenv_s(LIMIT_ENV, buf);
+#else
+    setenv(LIMIT_ENV, buf, 1);
+#endif
+}
 
 size_t optv_available_memory(void) {
 #if defined(_WIN32)
@@ -180,18 +188,26 @@ size_t optv_available_memory(void) {
    Returns: limit on the total of reservations, (size_t)-1 for no limit.
 */
 size_t optv_auto_limit(size_t physical, size_t available, size_t reserved) {
-    double limit, by_avail;
+    double limit, by_avail, margin, least = (double) MIN_AUTO_LIMIT;
     
     if (physical == 0 && available == (size_t) -1) 
         return (size_t) -1;  /* unknown machine: do not guess */
     
-    by_avail = (double) reserved + 0.9 * (double) available;
+    /* The margin must not depend on what is available, which shrinks as we
+       allocate: the limit is updated while memory fills up, and a part of the
+       remainder would be granted each time until nothing is left. (It only 
+       does when there's nothing better to go by.) */
+    margin = 0.1 * (double) (physical > 0 ? physical : available);
+    by_avail = (double) reserved;
+    if ((double) available > margin) by_avail += (double) available - margin;
+    
     if (physical == 0) limit = by_avail;
     else {
         limit = 0.75 * (double) physical;
         if (available != (size_t) -1 && by_avail < limit) limit = by_avail;
+        if (least > 0.25 * (double) physical) least = 0.25 * (double) physical;
     }
-    if (limit < (double) MIN_AUTO_LIMIT) limit = (double) MIN_AUTO_LIMIT;
+    if (limit < least) limit = least;
     if (limit >= (double) (size_t) -1) return (size_t) -1;
     return (size_t) limit;
 }

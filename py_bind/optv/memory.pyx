@@ -11,8 +11,8 @@ against a memory budget first. When a step does not fit, it raises
 detected targets or the epipolar search zone), rather than swapping or being
 killed by the operating system.
 
-By default the budget follows the memory that is free at the moment: 90% of
-it, but no more than 75% of the physical memory. Override this with
+By default the budget follows the memory that is free at the moment, leaving
+10% of the physical memory free, and is no more than 75% of the physical memory. Override this with
 ``set_memory_limit`` or the ``OPTV_MEMORY_LIMIT_MB`` environment variable; free
 memory is then ignored.
 """
@@ -46,7 +46,8 @@ def get_memory_limit():
     return limit
 
 def physical_memory():
-    """Returns the physical memory of the machine in bytes (0 if unknown)."""
+    """Returns the physical memory of the machine, or of the container, in bytes
+    (0 if unknown)."""
     return optv_physical_memory()
 
 def available_memory():

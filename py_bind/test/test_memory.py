@@ -31,7 +31,8 @@ class TestMemoryLimit(unittest.TestCase):
         limit = get_memory_limit()
         self.assertGreater(phys, 0)
         self.assertTrue(0 < avail <= phys)
-        expected = max(min(0.75*phys, 0.9*avail), 256*2**20)
+        expected = max(min(0.75*phys, avail - 0.1*phys), 
+            min(256*2**20, 0.25*phys))
         # Other programs allocate and free between the two readings.
         self.assertLess(abs(limit - expected), 0.05*phys)
 

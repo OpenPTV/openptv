@@ -604,18 +604,29 @@ END_TEST
 START_TEST(test_auto_memory_limit)
 {
     const size_t MB = 1024*1024, NONE = (size_t) -1;
+    size_t held;
     
-    /* Idle machine: 75% of physical. Busy one: 90% of what is available. */
+    /* Idle machine: 75% of physical. Busy one: what is available, except for
+       10% of physical that is left free. */
     fail_unless(optv_auto_limit(16000*MB, 15000*MB, 0) == 12000*MB);
-    fail_unless(optv_auto_limit(16000*MB, 4000*MB, 0) == 3600*MB);
+    fail_unless(optv_auto_limit(16000*MB, 4000*MB, 0) == 2400*MB);
     /* What we hold is not available, but it's ours: not charged twice. */
-    fail_unless(optv_auto_limit(16000*MB, 4000*MB, 2000*MB) == 5600*MB);
-    /* Small problems always run. */
+    fail_unless(optv_auto_limit(16000*MB, 2000*MB, 2000*MB) == 2400*MB);
+    /* Small problems always run, small meaning relative to small machines. */
     fail_unless(optv_auto_limit(16000*MB, 1*MB, 0) == 256*MB);
+    fail_unless(optv_auto_limit(400*MB, 1*MB, 0) == 100*MB);
     /* Unknowns */
     fail_unless(optv_auto_limit(16000*MB, NONE, 0) == 12000*MB);
     fail_unless(optv_auto_limit(0, 4000*MB, 0) == 3600*MB);
     fail_unless(optv_auto_limit(0, NONE, 0) == NONE);
+    
+    /* The margin stays when the limit is updated again and again while memory
+       fills up, even if each reservation really takes 5% more than it says. */
+    for (held = 0; held + 10*MB <= optv_auto_limit(16000*MB, 
+        4000*MB - held/100*105, held); held += 10*MB);
+    fail_unless(held/100*105 >= 2300*MB);
+    fail_unless(held/100*105 <= 2420*MB, "margin eroded: %d MB taken", 
+        (int) (held/100*105/MB));
     
     /* The actual machine */
     optv_set_memory_limit(0);

@@ -19,10 +19,11 @@ instead of swapping or being killed by the operating system.
 
 ## The memory budget
 
-* Default: what the library already reserved plus 90% of the memory that is
-  available now (free, or reclaimable without swapping), but no more than 75%
-  of physical memory. Container (cgroup) limits are respected on Linux. Never
-  below 256 MB, even if less is available.
+* Default: what the library already reserved plus the memory that is available
+  now (free, or reclaimable without swapping), leaving 10% of physical memory
+  free, and no more than 75% of physical memory. In a Linux container, physical
+  means allowed to the container (cgroup v1 or v2). Never below 256 MB or 25%
+  of physical memory, whichever is less, even if less is available.
 * Python: `optv.memory.set_memory_limit(nbytes)`; `None` restores the default;
   `get_memory_limit()` and `physical_memory()` report the values.
 * C: `optv_set_memory_limit(bytes)` (see `optv_mem.h`).
