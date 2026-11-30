@@ -642,6 +642,133 @@ START_TEST(test_auto_memory_limit)
 }
 END_TEST
 
+/* The four-camera search as it was before its loops were reordered for speed,
+   with which the present one must agree. */
+static int reference_four_camera_matching(correspond *list[4][4], int base_target_count, 
+    double accept_corr, n_tupel *scratch, int scratch_size) 
+{
+    int i, j, k, l, m, n, o; /* Target counters */
+    int p1, p2, p3, p4, p31, p41, p42; /* target pointers */
+    int matched = 0;
+    double corr;
+    
+    for (i = 0; i < base_target_count; i++) {
+      p1 = list[0][1][i].p1;
+      for (j=0; j<list[0][1][i].n; j++)
+        for (k=0; k<list[0][2][i].n; k++)
+          for (l=0; l<list[0][3][i].n; l++)
+        {
+          p2 = list[0][1][i].p2[j];
+          p3 = list[0][2][i].p2[k];
+          p4 = list[0][3][i].p2[l];
+          for (m=0; m<list[1][2][p2].n; m++) {
+            p31 = list[1][2][p2].p2[m];
+            if (p3 != p31) continue;
+            for (n = 0; n < list[1][3][p2].n; n++) {
+              p41 = list[1][3][p2].p2[n];
+              if (p4 != p41) continue;
+              for (o = 0; o < list[2][3][p3].n; o++) {
+                  p42 = list[2][3][p3].p2[o];
+                  if (p4 != p42) continue;
+                  
+                  corr = (list[0][1][i].corr[j]
+                    + list[0][2][i].corr[k]
+                    + list[0][3][i].corr[l]
+                    + list[1][2][p2].corr[m]
+                    + list[1][3][p2].corr[n]
+                    + list[2][3][p3].corr[o])
+                    / (list[0][1][i].dist[j]
+                    + list[0][2][i].dist[k]
+                    + list[0][3][i].dist[l]
+                    + list[1][2][p2].dist[m]
+                    + list[1][3][p2].dist[n]
+                    + list[2][3][p3].dist[o]);
+                  
+                  if (corr <= accept_corr)
+                      continue;
+
+                  /*accept as preliminary match */
+                  scratch[matched].p[0] = p1;
+                  scratch[matched].p[1] = p2;
+                  scratch[matched].p[2] = p3;
+                  scratch[matched].p[3] = p4;
+                  scratch[matched].corr = corr;
+                  
+                  matched++;
+                  if (matched == scratch_size) {
+                      return matched;
+                  }
+              }
+            }
+          } /* target loops */
+        } /* Other camera loops*/
+    } /* 1st camera targets*/
+    return matched;
+}
+
+static int pick(int n) { return (int) (rand() / (RAND_MAX + 1.0) * n); }
+
+START_TEST(test_four_camera_matching_unchanged)
+{
+    /* Same cliques, same grades, same order (hence the same when the buffer 
+       fills up) as the reference, on many random adjacency lists. */
+    enum { MAXT = 12, MAXOUT = 30000 };
+    correspond *list[4][4], *item;
+    int counts[4], c1, c2, i, k, t, trial, size, expected, found;
+    int total = 0, filled = 0, nonempty = 0;
+    double accept;
+    n_tupel *a = (n_tupel *) malloc(MAXOUT * sizeof(n_tupel));
+    n_tupel *b = (n_tupel *) malloc(MAXOUT * sizeof(n_tupel));
+    
+    srand(42);
+    for (trial = 0; trial < 3000; trial++) {
+        for (c1 = 0; c1 < 4; c1++) counts[c1] = 1 + pick(MAXT);
+        k = 1 + pick(10); /* density, in tenths */
+        
+        safely_allocate_adjacency_lists(list, 4, counts);
+        for (c1 = 0; c1 < 3; c1++) for (c2 = c1 + 1; c2 < 4; c2++) {
+            for (i = 0; i < counts[c1]; i++) {
+                item = &list[c1][c2][i];
+                item->p1 = i;
+                item->p2 = (int *) malloc(MAXT * sizeof(int));
+                item->corr = (double *) malloc(MAXT * sizeof(double));
+                item->dist = (double *) malloc(MAXT * sizeof(double));
+                for (t = 0; t < counts[c2]; t++) {
+                    if (pick(10) >= k) continue;
+                    item->p2[item->n] = t;
+                    item->corr[item->n] = 1 + pick(1000)/7.;
+                    item->dist[item->n] = 0.01 + pick(1000)/900.;
+                    item->n++;
+                }
+                fail_unless(optv_mem_reserve(
+                    item->n*(sizeof(int) + 2*sizeof(double)), "", ""));
+            }
+        }
+        
+        accept = (trial % 3 == 0) ? 0. : 50. + pick(200);
+        size = (trial % 2 == 0) ? MAXOUT : 1 + pick(40);
+        memset(a, 0, MAXOUT * sizeof(n_tupel));
+        memset(b, 0, MAXOUT * sizeof(n_tupel));
+        expected = reference_four_camera_matching(list, counts[0], accept, a, size);
+        found = four_camera_matching(list, counts[0], accept, b, size);
+        
+        fail_unless(found == expected, "trial %d: %d instead of %d", trial, 
+            found, expected);
+        fail_unless(memcmp(a, b, MAXOUT * sizeof(n_tupel)) == 0, 
+            "trial %d differs", trial);
+        total += found;
+        nonempty += (found > 0);
+        filled += (found == size);
+        deallocate_adjacency_lists(list, 4, counts);
+    }
+    /* That the above did test something */
+    fail_unless(nonempty > 1000 && nonempty < 3000 && filled > 100 && 
+        total > 100000, "%d %d %d", nonempty, filled, total);
+    free(a);
+    free(b);
+}
+END_TEST
+
 Suite* corresp_suite(void) {
     Suite *s = suite_create ("Testing correspondences");
 
@@ -674,6 +801,7 @@ Suite* corresp_suite(void) {
     
     tc = tcase_create ("four camera matching");
     tcase_add_test(tc, test_four_camera_matching);
+    tcase_add_test(tc, test_four_camera_matching_unchanged);
     suite_add_tcase (s, tc);
     
     tc = tcase_create ("Three camera matching");

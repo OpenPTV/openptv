@@ -78,8 +78,8 @@ limit bounds memory and run time, at the price of possibly losing matches:
   the last call found, also after a `MemoryError`.
 
 Run time grows steeply with the limit. Random scene, 4 x 20000 targets, about
-1900 candidates per search: 18 s for a limit of 10, 20 s for 20, over 110 s for
-50. Random points are a worst case, not a model of real data.
+1900 candidates per search: 19 s for a limit of 10 or 20, 24 s for 50. Random
+points are a worst case, not a model of real data.
 
 ## Known issues
 
@@ -97,8 +97,12 @@ Open on this branch; resolve before merging.
 * **Run time can be much longer than on `master`, and is unbounded by
   default.** `master` stopped searching when its clique buffer was full and
   dropped the rest. Random scene, 4 x 1000 targets: 0.1 s on `master` (with
-  overflow), over 60 s here. The time goes to `four_camera_matching()`. Use
-  `set_candidate_limit()` for dense scenes.
+  overflow), 14 s here; 4 x 2000 targets: 33 s on `master` (with overflow and
+  dropped candidates), not finished after 150 s here. The time goes to
+  `four_camera_matching()`. Use `set_candidate_limit()` for dense scenes.
+* `TargetArray(n)` does not initialize its targets. After `correspondences()`
+  the `tnr` of targets that were not matched is undefined, unless it was set
+  before. Same on `master`.
 * The search cannot be interrupted, and each growth of the clique buffer
   restarts it.
 

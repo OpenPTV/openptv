@@ -320,22 +320,26 @@ int four_camera_matching(correspond *list[4][4], int base_target_count,
     double accept_corr, n_tupel *scratch, int scratch_size) 
 {
     int i, j, k, l, m, n, o; /* Target counters */
-    int p1, p2, p3, p4, p31, p41, p42; /* target pointers */
+    int p1, p2, p3, p4, p41, p42; /* target pointers */
     int matched = 0;
     double corr;
     
     for (i = 0; i < base_target_count; i++) {
       p1 = list[0][1][i].p1;
-      for (j=0; j<list[0][1][i].n; j++)
-        for (k=0; k<list[0][2][i].n; k++)
-          for (l=0; l<list[0][3][i].n; l++)
-        {
-          p2 = list[0][1][i].p2[j];
+      for (j=0; j<list[0][1][i].n; j++) {
+        p2 = list[0][1][i].p2[j];
+        for (k=0; k<list[0][2][i].n; k++) {
           p3 = list[0][2][i].p2[k];
-          p4 = list[0][3][i].p2[l];
-          for (m=0; m<list[1][2][p2].n; m++) {
-            p31 = list[1][2][p2].p2[m];
-            if (p3 != p31) continue;
+          
+          /* Do cameras 2 and 3 agree? Asked before going over the candidates
+             of camera 4, as the answer, usually no, doesn't depend on them. 
+             A target appears in a candidates list once at most. */
+          for (m = 0; m < list[1][2][p2].n; m++)
+            if (list[1][2][p2].p2[m] == p3) break;
+          if (m == list[1][2][p2].n) continue;
+          
+          for (l=0; l<list[0][3][i].n; l++) {
+            p4 = list[0][3][i].p2[l];
             for (n = 0; n < list[1][3][p2].n; n++) {
               p41 = list[1][3][p2].p2[n];
               if (p4 != p41) continue;
@@ -372,8 +376,9 @@ int four_camera_matching(correspond *list[4][4], int base_target_count,
                   }
               }
             }
-          } /* target loops */
-        } /* Other camera loops*/
+          } /* 4th camera candidates */
+        } /* 3rd camera candidates */
+      } /* 2nd camera candidates */
     } /* 1st camera targets*/
     return matched;
 }
