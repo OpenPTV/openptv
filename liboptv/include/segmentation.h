@@ -12,6 +12,7 @@
 
 #include "tracking_frame_buf.h"
 #include "parameters.h" 
+#include "optv_mem.h"
 #include <stdlib.h>
 
 
@@ -30,6 +31,14 @@ peak;
 int peak_fit(unsigned char *img, target_par *targ_par, 
     int xmin, int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
     target pix[]); 
+
+/* Variants that allocate the output array and have no limit on the number of
+   targets (apart from the memory budget, see optv_mem.h). They return -1 on
+   failure; optv_last_error() then says what to reduce. */
+int targ_rec_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target **pix);
+int peak_fit_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target **pix);
 
 void check_touch (peak *tpeak, int p1, int p2);
 

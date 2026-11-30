@@ -814,7 +814,7 @@ START_TEST(test_new_particle)
     tpar = read_track_par("parameters/track.par");
     vpar = read_volume_par("parameters/criteria.par");
     
-    run = tr_new(spar, tpar, vpar, cpar, 4, MAX_TARGETS, 
+    run = tr_new(spar, tpar, vpar, cpar, 4, 20000, 
         "res/particles", "res/linkage", "res/whatever", calib, 0.1);
 
     tpar->add = 0;

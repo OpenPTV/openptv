@@ -19,7 +19,9 @@ tracking_run* tr_new_legacy(char *seq_par_fname, char *tpar_fname,
 {
     control_par *cpar = read_control_par(cpar_fname);
     sequence_par *seq_par = read_sequence_par(seq_par_fname, cpar->num_cams);
-    return tr_new(seq_par, read_track_par(tpar_fname), 
+    /* 20000 is only the initial per-frame capacity; read_frame() grows the
+       buffers when a frame has more targets. */
+    return tr_new(seq_par, read_track_par(tpar_fname),
         read_volume_par(vpar_fname), cpar, 4, 20000,
         "res/rt_is", "res/ptv_is", "res/added", cal, 10000);
 }

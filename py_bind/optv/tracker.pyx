@@ -12,9 +12,12 @@ from optv.orientation cimport cal_list2arr
 from optv.tracking_framebuf cimport fb_free
 
 # External C functions from tracking_run.h should be declared in tracker.pxd
+# Initial per-frame buffer capacity; frames grow automatically when needed.
+DEF INITIAL_TARGETS = 20000
+
 from optv.tracker cimport (
     tr_new, track_forward_start, trackcorr_c_loop,
-    trackcorr_c_finish, trackback_c, TR_BUFSPACE, MAX_TARGETS,
+    trackcorr_c_finish, trackback_c, TR_BUFSPACE,
     track3d_loop
 )
 
@@ -72,7 +75,7 @@ cdef class Tracker:
                     naming[key] = default_naming[key]
         
         self.run_info = tr_new(spar._sequence_par, tpar._track_par,
-            vpar._volume_par, cpar._control_par, TR_BUFSPACE, MAX_TARGETS,
+            vpar._volume_par, cpar._control_par, TR_BUFSPACE, INITIAL_TARGETS,
             naming['corres'], naming['linkage'], naming['prio'], 
             cal_list2arr(cals), flatten_tol)
     

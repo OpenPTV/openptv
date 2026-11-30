@@ -1,6 +1,8 @@
 # Implementation of the trackin_frame_buf minimal interface.
 
 from libc.stdlib cimport malloc, free
+from optv.memory cimport (optv_clear_error, optv_last_error, 
+    optv_mem_check)
 cimport numpy as np
 import numpy as np
 np.import_array()
@@ -11,6 +13,7 @@ ctypedef np.float64_t DTYPE_t
 from optv.vec_utils cimport vec3d, vec_copy
 
 cdef extern from "optv/tracking_frame_buf.h":
+    int count_targets(char* file_base, int frame_num)
     int c_read_targets "read_targets" (target buffer[], \
         char* file_base, int frame_num)
     int write_targets(target buffer[], int num_targets, char* file_base, \
@@ -24,7 +27,7 @@ cdef extern from "optv/tracking_frame_buf.h":
 cdef extern from "optv/correspondences.h":
     void quicksort_target_y(target *pix, int num)
 
-DEF MAX_TARGETS = 20000 # Until improvement of read_targets to auto-allocate.
+DEF INITIAL_TARGETS = 20000 # Initial frame capacity only; read_frame() grows it.
 ctypedef np.float64_t pos_t
 
 cdef class Target:
@@ -214,14 +217,25 @@ def read_targets(basename, int frame_num):
     A TargetArray object pointing to the read array.
     """
     cdef:
-        int num_targets
-        target *tarr = <target *>malloc(MAX_TARGETS * sizeof(target))
+        int num_targets, file_count
+        target *tarr
         TargetArray ret = TargetArray()
         char* c_string
     
     # Using Python strings requires some boilerplate:
     py_byte_string = basename.encode('UTF-8')
     c_string = py_byte_string
+    
+    # Allocate according to the file header, so there is no fixed limit.
+    file_count = count_targets(c_string, frame_num)
+    optv_clear_error()
+    if file_count > 0 and not optv_mem_check(
+            <size_t> file_count * sizeof(target), b"the targets array", 
+            b"Reduce the number of targets in the file."):
+        raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+    tarr = <target *>malloc((file_count if file_count > 0 else 1) * sizeof(target))
+    if tarr == NULL:
+        raise MemoryError("Cannot allocate targets array")
     
     num_targets = c_read_targets(tarr, c_string, frame_num)
     ret.set(tarr, num_targets, 1)
@@ -296,9 +310,14 @@ cdef class Frame:
             # free existing substructures because allocating new ones.
             free_frame(self._frm)
         
-        frame_init(self._frm, self._num_cams, MAX_TARGETS)
+        frame_init(self._frm, self._num_cams, INITIAL_TARGETS)
+        optv_clear_error()
         success = read_frame(self._frm, corres_file_base, linkage_file_base, 
             pb, targ_fb, frame_num)
+        
+        if not success and optv_last_error()[0] != 0:
+            # Not a missing file: the frame did not fit in memory.
+            raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
         
         return success
      

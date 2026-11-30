@@ -22,6 +22,7 @@ DTYPE = np.uint8
 ctypedef np.uint8_t DTYPE_t  # Changed from int_t to uint8_t to match DTYPE
 
 from optv.parameters cimport TargetParams, ControlParams
+from optv.memory cimport optv_clear_error, optv_last_error
 from optv.tracking_framebuf cimport TargetArray
 
 def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, int cam, 
@@ -49,7 +50,7 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
     cdef:
         TargetArray t = TargetArray()
         target *ret
-        target *targs = <target *> calloc(1024*20, sizeof(target))
+        target *targs = NULL
         int num_targs
         int xmin, xmax, ymin, ymax
     
@@ -72,8 +73,14 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
     assert img.dtype == DTYPE
 
     # The core liboptv call:
-    num_targs = targ_rec(<unsigned char *>img.data, tpar._targ_par, 
-        xmin, xmax, ymin, ymax, cparam._control_par, cam, targs)
+    # The array of targets is allocated by the library to fit what is found,
+    # so there is no limit on the number of targets, only on available memory.
+    optv_clear_error()
+    num_targs = targ_rec_alloc(<unsigned char *>img.data, tpar._targ_par, 
+        xmin, xmax, ymin, ymax, cparam._control_par, cam, &targs)
+    
+    if num_targs < 0:
+        raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
     
     # Fit the memory size snugly and generate the Python return value.
     ret = <target *>realloc(targs, num_targs * sizeof(target))

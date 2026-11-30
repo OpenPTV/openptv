@@ -17,6 +17,10 @@ Description:	       	establishment of correspondences for 2/3/4 cameras
 #include <stdio.h>
 #include <stdlib.h>
 #include "correspondences.h"
+#include "optv_mem.h"
+
+/* Bytes held per stored candidate: point number, correlation and distance. */
+#define CAND_BYTES (sizeof(int) + 2*sizeof(double))
 
 
 /* quicksort for list of correspondences in order of match quality */
@@ -172,8 +176,13 @@ void deallocate_target_usage_marks(int** tusage, int num_cams) {
     arrays marking whether a certain target was used . If some allocation
     failed, it cleans up memory and returns NULL. Allocated arrays are zeroed
     out initially by the C library.
+    
+    Arguments:
+    int num_cams - number of cameras.
+    int max_targets - length of each per-camera array; must be at least the
+        largest number of targets seen in any camera.
 */
-int** safely_allocate_target_usage_marks(int num_cams) {
+int** safely_allocate_target_usage_marks(int num_cams, int max_targets) {
     int cam, error=0;
     int **tusage;
     
@@ -182,7 +191,7 @@ int** safely_allocate_target_usage_marks(int num_cams) {
     
     for (cam = 0; cam < num_cams; cam++) {
         if (error == 0) {
-            tusage[cam] = (int *) calloc(nmax, sizeof(int));
+            tusage[cam] = (int *) calloc(max_targets, sizeof(int));
             if (tusage[cam] == NULL) 
                 error = 1;
         } else {
@@ -197,7 +206,8 @@ int** safely_allocate_target_usage_marks(int num_cams) {
 }
 
 /*  deallocate_adjacency_lists() deallocates all pairwise arrays of posisible
-    correspondence between targets. Assumes all unallocated subarrays are 
+    correspondence between targets, including the per-target candidate arrays,
+    and gives their memory budget back. Assumes all unallocated subarrays are 
     pointing to NULL so deallocation is simple. This setting is handled by
     the allocation function. "Adjacency" denotes connection in the conceptual
     targets graph.
@@ -205,19 +215,38 @@ int** safely_allocate_target_usage_marks(int num_cams) {
     Arguments:
     correspond* lists[4][4]  - the array of arrays to clear.
     int num_cams - number of cameras to handle (up to 4).
+    int *target_counts - number of targets in each camera, as given to
+        safely_allocate_adjacency_lists().
 */
-void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams) {
-    int c1, c2;
+void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams,
+    int *target_counts) 
+{
+    int c1, c2, i;
+    size_t bytes;
     
     for (c1 = 0; c1 < num_cams - 1; c1++) {
         for (c2 = c1 + 1; c2 < num_cams; c2++) {
+            if (lists[c1][c2] == NULL) continue;
+            
+            bytes = (size_t) target_counts[c1] * sizeof(correspond);
+            for (i = 0; i < target_counts[c1]; i++) {
+                if (lists[c1][c2][i].n > 0) 
+                    bytes += (size_t) lists[c1][c2][i].n * CAND_BYTES;
+                free(lists[c1][c2][i].p2);
+                free(lists[c1][c2][i].corr);
+                free(lists[c1][c2][i].dist);
+            }
+            optv_mem_release(bytes);
             free(lists[c1][c2]);
+            lists[c1][c2] = NULL;
         }
     }
 }
 
 /*  safely_allocate_adjacency_lists() Allocates and initializes pairwise 
-    adjacency lists. If an error occurs, cleans up memory and returns 0, 
+    adjacency lists. Candidate arrays are not allocated here: match_pairs()
+    allocates for each target exactly as many candidates as it has. If an 
+    error occurs, cleans up memory, sets the optv error message and returns 0, 
     otherwise returns 1.
     
     Arguments:
@@ -229,38 +258,47 @@ void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams) {
 int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams, 
     int *target_counts) 
 {
-    int c1, c2, edge, error=0;
+    int c1, c2, error=0;
 
     for (c1 = 0; c1 < num_cams - 1; c1++) {
         for (c2 = c1 + 1; c2 < num_cams; c2++) {
-            if (error == 0) {
-                lists[c1][c2] = (correspond *) malloc(
-                    target_counts[c1] * sizeof(correspond));
-                if (lists[c1][c2] == NULL) {
-                    error = 1;
-                    continue;
-                }
-                
-                for(edge=0; edge < target_counts[c1]; edge++) {
-                    lists[c1][c2][edge].n = 0;
-                    lists[c1][c2][edge].p1 = 0;
-                }
-            } else {
-                lists[c1][c2] = NULL;
+            lists[c1][c2] = NULL;
+        }
+    }
+
+    for (c1 = 0; c1 < num_cams - 1 && !error; c1++) {
+        for (c2 = c1 + 1; c2 < num_cams; c2++) {
+            if (!optv_mem_reserve(
+                    (size_t) target_counts[c1] * sizeof(correspond),
+                    "the target correspondence lists",
+                    "Reduce the number of detected targets per image (e.g. "
+                    "raise the grey value threshold or the minimal target "
+                    "sum of grey values).")) 
+            {
+                error = 1;
+                break;
+            }
+            
+            /* calloc leaves n = 0 and all candidate pointers NULL. */
+            lists[c1][c2] = (correspond *) calloc(
+                target_counts[c1] > 0 ? target_counts[c1] : 1, 
+                sizeof(correspond));
+            if (lists[c1][c2] == NULL) {
+                optv_mem_release((size_t) target_counts[c1] * sizeof(correspond));
+                optv_set_error("Out of memory allocating the correspondence "
+                    "lists for %d targets. Reduce the number of targets.",
+                    target_counts[c1]);
+                error = 1;
+                break;
             }
         }
     }
     
     if (error == 0) return 1;
     
-    deallocate_adjacency_lists(lists, num_cams);
+    deallocate_adjacency_lists(lists, num_cams, target_counts);
     return 0;
 }
-
-
-/****************************************************************************/
-/*         Optimized clique-finders for fixed numbers of cameras            */
-/****************************************************************************/
 
 /*  four_camera_matching() marks candidate cliques found from adjacency lists.
     
@@ -270,7 +308,9 @@ int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams,
     double accept_corr - minimal correspondence grade for acceptance.
     n_tupel *scratch - scratch buffer to fill with candidate clique data.
     int scratch_size - size of the scratch space. Upon reaching it, the search
-        is terminated and only the candidates found by then are returned.
+        is terminated and only the candidates found by then are returned. A
+        return value equal to scratch_size therefore means "buffer full": 
+        correspondences() then enlarges the buffer and searches again.
     
     Returns:
     int, the number of candidate cliques found.
@@ -327,7 +367,6 @@ int four_camera_matching(correspond *list[4][4], int base_target_count,
                   
                   matched++;
                   if (matched == scratch_size) {
-                      printf ("Overflow in correspondences.\n");
                       return matched;
                   }
               }
@@ -348,7 +387,9 @@ int four_camera_matching(correspond *list[4][4], int base_target_count,
     double accept_corr - minimal correspondence grade for acceptance.
     n_tupel *scratch - scratch buffer to fill with candidate clique data.
     int scratch_size - size of the scratch space. Upon reaching it, the search
-        is terminated and only the candidates found by then are returned.
+        is terminated and only the candidates found by then are returned. A
+        return value equal to scratch_size therefore means "buffer full": 
+        correspondences() then enlarges the buffer and searches again.
     int **tusage - record of currently used/unused targets in each camera.
         Targets that are already marked used (e.g. by quadruplets) will not be
         taken to build triplets.
@@ -370,16 +411,16 @@ int three_camera_matching(correspond *list[4][4], int num_cams,
         for (i = 0; i < target_counts[i1]; i++) {
             for (i2 = i1 + 1; i2 < num_cams - 1; i2++) {
                 p1 = list[i1][i2][i].p1;
-                if (p1 > nmax || tusage[i1][p1] > 0) continue;
+                if (p1 < 0 || p1 >= target_counts[i1] || tusage[i1][p1] > 0) continue;
                 
                 for (j = 0; j < list[i1][i2][i].n; j++) {
                     p2 = list[i1][i2][i].p2[j];
-                    if (p2 > nmax || tusage[i2][p2] > 0) continue;
+                    if (p2 < 0 || p2 >= target_counts[i2] || tusage[i2][p2] > 0) continue;
 
                     for (i3 = i2 + 1; i3 < num_cams; i3++)
                         for (k = 0; k < list[i1][i3][i].n; k++) {
                             p3 = list[i1][i3][i].p2[k];
-                            if (p3 > nmax || tusage[i3][p3] > 0) continue;
+                            if (p3 < 0 || p3 >= target_counts[i3] || tusage[i3][p3] > 0) continue;
 						  						  
                             for (m = 0; m < list[i2][i3][p2].n; m++) {
                                 if (p3 != list[i2][i3][p2].p2[m]) continue;
@@ -406,7 +447,6 @@ int three_camera_matching(correspond *list[4][4], int num_cams,
                                 
                                 matched++;
                                 if (matched == scratch_size) {
-                                    printf ("Overflow in correspondences.\n");
                                     return matched;
                                 }
                             }
@@ -431,7 +471,7 @@ int consistent_pair_matching(correspond *list[4][4], int num_cams,
         for (i2 = i1 + 1; i2 < num_cams; i2++) {
             for (i=0; i < target_counts[i1]; i++) {
                 p1 = list[i1][i2][i].p1;
-                if (p1 > nmax || tusage[i1][p1] > 0) continue;
+                if (p1 < 0 || p1 >= target_counts[i1] || tusage[i1][p1] > 0) continue;
 
                 /* if the candidate is the only one, there is no ambiguity. 
                    we only take unambiguous pairs.
@@ -439,7 +479,7 @@ int consistent_pair_matching(correspond *list[4][4], int num_cams,
                 if (list[i1][i2][i].n != 1) continue;
 
                 p2 = list[i1][i2][i].p2[0];
-                if (p2 > nmax || tusage[i2][p2] > 0) continue;
+                if (p2 < 0 || p2 >= target_counts[i2] || tusage[i2][p2] > 0) continue;
 
                 corr = list[i1][i2][i].corr[0] / list[i1][i2][i].dist[0];
                 if (corr <= accept_corr) continue;
@@ -454,7 +494,6 @@ int consistent_pair_matching(correspond *list[4][4], int num_cams,
                 
                 matched++;
                 if (matched == scratch_size) {
-                    printf ("Overflow in correspondences.\n");
                     return matched;
                 }
             }
@@ -482,24 +521,41 @@ int consistent_pair_matching(correspond *list[4][4], int num_cams,
     volume_par *vpar, control_par *cpar, Calibration **calib - scene 
         parameters.
 */
-void match_pairs(correspond *list[4][4], coord_2d **corrected, 
+int match_pairs(correspond *list[4][4], coord_2d **corrected, 
     frame *frm, volume_par *vpar, control_par *cpar, Calibration **calib) 
 {
-    int i1, i2, i, j, pt1, count;
+    int i1, i2, i, j, pt1, count, max_targets = 0;
     double xa12, ya12, xb12, yb12; /* Epipolar line edges */
-    candidate cand[MAXCAND];
+    candidate *cand;
+    correspond *item;
+    
+    /* A target cannot have more candidates than there are targets in the
+       other image, so this scratch space can never overflow. */
+    for (i = 0; i < cpar->num_cams; i++) {
+        if (frm->num_targets[i] > max_targets) max_targets = frm->num_targets[i];
+    }
+    cand = (candidate *) malloc((max_targets > 0 ? max_targets : 1) 
+        * sizeof(candidate));
+    if (cand == NULL) {
+        optv_set_error("Out of memory allocating the candidate search "
+            "buffer for %d targets. Reduce the number of targets.", 
+            max_targets);
+        return 0;
+    }
     
     for (i1 = 0; i1 < cpar->num_cams - 1; i1++) {
         for (i2 = i1 + 1; i2 < cpar->num_cams; i2++) {
             for (i=0; i<frm->num_targets[i1]; i++) {
                 if (corrected[i1][i].x == PT_UNUSED) continue;
                 
+                item = &(list[i1][i2][i]);
+                
                 epi_mm (corrected[i1][i].x, corrected[i1][i].y, 
                     calib[i1], calib[i2], cpar->mm, 
                     vpar, &xa12, &ya12, &xb12, &yb12);
                 
                 /* origin point in the list */
-                list[i1][i2][i].p1 = i;
+                item->p1 = i;
                 pt1 = corrected[i1][i].pnr;
 
                 /* search for a conjugate point in corrected[i2] */
@@ -509,19 +565,54 @@ void match_pairs(correspond *list[4][4], coord_2d **corrected,
                     frm->targets[i1][pt1].ny, frm->targets[i1][pt1].sumg, cand, 
                     vpar, cpar, calib[i2]);
                 
-                /* write all corresponding candidates to the preliminary list 
- 	           of correspondences */
-                if (count > MAXCAND) count = MAXCAND;
+                if (count <= 0) {
+                    item->n = 0;
+                    continue;
+                }
+                
+                /* Store exactly the candidates found. The budget check is
+                   what stops very dense scenes from exhausting memory. */
+                if (!optv_mem_reserve((size_t) count * CAND_BYTES,
+                        "the epipolar match candidates",
+                        "Dense images produce many candidates per target. "
+                        "Reduce the epipolar search zone (volume parameters "
+                        "eps0 / the observed volume size), tighten the "
+                        "candidate similarity limits (cn, cnx, cny, csumg), "
+                        "or reduce the number of detected targets.")) 
+                {
+                    free(cand);
+                    return 0;
+                }
+                
+                item->p2 = (int *) malloc(count * sizeof(int));
+                item->corr = (double *) malloc(count * sizeof(double));
+                item->dist = (double *) malloc(count * sizeof(double));
+                if (item->p2 == NULL || item->corr == NULL || 
+                    item->dist == NULL) 
+                {
+                    free(item->p2);   item->p2 = NULL;
+                    free(item->corr); item->corr = NULL;
+                    free(item->dist); item->dist = NULL;
+                    optv_mem_release((size_t) count * CAND_BYTES);
+                    optv_set_error("Out of memory storing %d match candidates "
+                        "for one target. Reduce the epipolar search zone or "
+                        "the number of targets.", count);
+                    free(cand);
+                    return 0;
+                }
                 
                 for (j = 0; j < count; j++) {
-                    list[i1][i2][i].p2[j] = cand[j].pnr;
-                    list[i1][i2][i].corr[j] = cand[j].corr;
-                    list[i1][i2][i].dist[j] = cand[j].tol;
+                    item->p2[j] = cand[j].pnr;
+                    item->corr[j] = cand[j].corr;
+                    item->dist[j] = cand[j].tol;
                 }
-                list[i1][i2][i].n = count;
+                item->n = count;
             }
         }
     }
+    
+    free(cand);
+    return 1;
 }
 
 /*  take_best_candidates() takes candidates out of a candidate list by their
@@ -584,6 +675,55 @@ int take_best_candidates(n_tupel *src, n_tupel *dst,
 /*         Full correspondence process                                      */
 /****************************************************************************/
 
+/*  grow_scratch() doubles the buffer of candidate cliques when the matching
+    routines filled it up (they stop at the buffer end, which would silently
+    lose matches). The extra memory is checked against the budget and 
+    reserved; the caller releases it with the other reservations.
+    
+    Arguments:
+    n_tupel **scratch - the buffer, reallocated.
+    int *scratch_size - its length in elements, updated.
+    size_t *reserved - running total of reserved bytes, updated.
+    
+    Returns:
+    1 on success, 0 if the budget or the memory ran out (error message set).
+*/
+static int grow_scratch(n_tupel **scratch, int *scratch_size, size_t *reserved)
+{
+    int i, new_size = *scratch_size * 2;
+    size_t extra = (size_t) (new_size - *scratch_size) * sizeof(n_tupel);
+    n_tupel *tmp;
+    
+    if (new_size < *scratch_size) {   /* int overflow */
+        optv_set_error("Too many candidate matches. Reduce the epipolar "
+            "search zone or the number of targets.");
+        return 0;
+    }
+    if (!optv_mem_reserve(extra, "the candidate matches",
+        "Dense images produce very many candidate matches. Reduce the "
+        "epipolar search zone (volume parameters eps0 / the observed volume "
+        "size), tighten the candidate similarity limits (cn, cnx, cny, "
+        "csumg), raise the minimal correspondence grade (corrmin), or reduce "
+        "the number of detected targets."))
+        return 0;
+    
+    tmp = (n_tupel *) realloc(*scratch, (size_t) new_size * sizeof(n_tupel));
+    if (tmp == NULL) {
+        optv_mem_release(extra);
+        optv_set_error("Out of memory storing %d candidate matches. Reduce "
+            "the epipolar search zone or the number of targets.", new_size);
+        return 0;
+    }
+    for (i = *scratch_size; i < new_size; i++) {
+        tmp[i].p[0] = tmp[i].p[1] = tmp[i].p[2] = tmp[i].p[3] = -1;
+        tmp[i].corr = 0.0;
+    }
+    *scratch = tmp;
+    *scratch_size = new_size;
+    *reserved += extra;
+    return 1;
+}
+
 /*  correspondences() generates a list of tuple target numbers (one for each
     camera), denoting the set of targets all corresponding to one 3D position. 
     Candidates are preferred by the number of cameras invoilved (more is 
@@ -607,7 +747,8 @@ int take_best_candidates(n_tupel *src, n_tupel *dst,
     
     Returns:
     n_tupel con - the sorted list of correspondences in descending quality
-        order.
+        order. NULL if memory ran out or exceeded the budget (see
+        optv_mem.h); optv_last_error() then says what to reduce.
 */
 n_tupel *correspondences (frame *frm, coord_2d **corrected, 
   volume_par *vpar, control_par *cpar, Calibration **calib, int match_counts[])
@@ -616,27 +757,63 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   n_tupel *con0, *con;
   correspond *list[4][4];
   int **tim;
+  int scratch_n, scratch_size, ok = 1;
+  size_t fixed_bytes;
+  int nmax = 0; /* largest number of targets in any camera */
+  
+  for (i = 0; i < cpar->num_cams; i++) {
+      if (frm->num_targets[i] > nmax) nmax = frm->num_targets[i];
+  }
+  if (nmax < 1) nmax = 1;
+  
+  /* Candidate cliques can outnumber targets (ambiguities), so the scratch
+     space keeps the legacy minimum size and grows beyond it for big frames. */
+  scratch_n = (nmax > MIN_SCRATCH_TARGETS) ? nmax : MIN_SCRATCH_TARGETS;
+  scratch_size = 4*scratch_n;   /* con0 grows past it if it overflows */
   
   /* Allocation of scratch buffers for internal tasks and return-value 
-     space. 
+     space. The matching routines are given a scratch size of 4*scratch_n, so
+     allocate that much regardless of the number of cameras. The budget is
+     checked first so a too large problem fails with advice, not by swapping.
   */
-  con0 = (n_tupel *) malloc(cpar->num_cams*nmax * sizeof(n_tupel));
-  con = (n_tupel *) malloc(cpar->num_cams*nmax * sizeof(n_tupel)); 
-  
-  tim = safely_allocate_target_usage_marks(cpar->num_cams);
-  if (tim == NULL) {
-      fprintf(stderr, "out of memory\n");
-      free(con0);
-      free(con);
+  fixed_bytes = 2 * (size_t) 4 * scratch_n * sizeof(n_tupel)
+      + (size_t) cpar->num_cams * nmax * sizeof(int)
+      + (size_t) nmax * sizeof(candidate);
+  if (!optv_mem_reserve(fixed_bytes, "the correspondence search buffers",
+      "Reduce the number of detected targets per image (e.g. raise the grey "
+      "value threshold or the minimal target sum of grey values).")) 
+  {
       return NULL;
   }
   
-  /* allocate memory for lists of correspondences */
+  con0 = (n_tupel *) malloc(4*scratch_n * sizeof(n_tupel));
+  con = (n_tupel *) malloc(4*scratch_n * sizeof(n_tupel)); 
+  if (con0 == NULL || con == NULL) {
+      optv_set_error("Out of memory allocating the correspondence search "
+          "buffers for %d targets. Reduce the number of targets.", nmax);
+      free(con0);
+      free(con);
+      optv_mem_release(fixed_bytes);
+      return NULL;
+  }
+  
+  tim = safely_allocate_target_usage_marks(cpar->num_cams, nmax);
+  if (tim == NULL) {
+      optv_set_error("Out of memory allocating the target usage marks for "
+          "%d targets. Reduce the number of targets.", nmax);
+      free(con0);
+      free(con);
+      optv_mem_release(fixed_bytes);
+      return NULL;
+  }
+  
+  /* allocate memory for lists of correspondences. On failure the function
+     itself sets the error message. */
   if (safely_allocate_adjacency_lists(list, cpar->num_cams, frm->num_targets) == 0) {
-      fprintf(stderr, "list is not allocated");
       deallocate_target_usage_marks(tim, cpar->num_cams);
       free(con0);
       free(con);
+      optv_mem_release(fixed_bytes);
       return NULL;
   }
 
@@ -645,7 +822,7 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
    number of targets in any image (if we will implement the cyclic search) but for 
    a while we always start with the cam1
 */     	
-  for (i = 0; i < nmax; i++) {
+  for (i = 0; i < scratch_size; i++) {
     for (j = 0; j < cpar->num_cams; j++) {
         con0[i].p[j] = -1;
     }
@@ -656,12 +833,23 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
 
   /* Generate adjacency lists: mark candidates for correspondence.
      matching  1 -> 2,3,4  +  2 -> 3,4  +  3 -> 4 */
-  match_pairs(list, corrected, frm, vpar, cpar, calib);
+  if (!match_pairs(list, corrected, frm, vpar, cpar, calib)) {
+      deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+      deallocate_target_usage_marks(tim, cpar->num_cams);
+      free(con0);
+      free(con);
+      optv_mem_release(fixed_bytes);
+      return NULL;
+  }
 
   /*   search consistent quadruplets in the list */
   if (cpar->num_cams == 4) {
-    match0 = four_camera_matching(list, frm->num_targets[0], 
-        vpar->corrmin, con0, 4*nmax);
+    do {
+        match0 = four_camera_matching(list, frm->num_targets[0], 
+            vpar->corrmin, con0, scratch_size);
+    } while (match0 >= scratch_size && 
+        (ok = grow_scratch(&con0, &scratch_size, &fixed_bytes)));
+    if (!ok) goto fail;
     
     match_counts[0] = take_best_candidates(con0, con, cpar->num_cams, match0, tim);
     match_counts[3] += match_counts[0];
@@ -669,8 +857,12 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
 
   /*   search consistent triplets :  123, 124, 134, 234 */
   if ((cpar->num_cams == 4 && cpar->allCam_flag == 0) || cpar->num_cams == 3) {
-    match0 = three_camera_matching(list, cpar->num_cams, frm->num_targets, 
-        vpar->corrmin, con0, 4*nmax, tim);
+    do {
+        match0 = three_camera_matching(list, cpar->num_cams, 
+            frm->num_targets, vpar->corrmin, con0, scratch_size, tim);
+    } while (match0 >= scratch_size && 
+        (ok = grow_scratch(&con0, &scratch_size, &fixed_bytes)));
+    if (!ok) goto fail;
     
     match_counts[1] = take_best_candidates(con0, &(con[match_counts[3]]), 
         cpar->num_cams, match0, tim);
@@ -679,8 +871,12 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   
   /*   search consistent pairs :  12, 13, 14, 23, 24, 34 */
   if(cpar->num_cams > 1 && cpar->allCam_flag == 0) {
-      match0 = consistent_pair_matching(list, cpar->num_cams, 
-          frm->num_targets, vpar->corrmin, con0, 4*nmax, tim);
+      do {
+          match0 = consistent_pair_matching(list, cpar->num_cams, 
+              frm->num_targets, vpar->corrmin, con0, scratch_size, tim);
+      } while (match0 >= scratch_size && 
+          (ok = grow_scratch(&con0, &scratch_size, &fixed_bytes)));
+      if (!ok) goto fail;
                 
       match_counts[2] = take_best_candidates(con0, &(con[match_counts[3]]), 
           cpar->num_cams, match0, tim);
@@ -701,10 +897,19 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   }
   
   /* free all other allocations */
-  deallocate_adjacency_lists(list, cpar->num_cams);
+  deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
   deallocate_target_usage_marks(tim, cpar->num_cams);
   free (con0);
+  optv_mem_release(fixed_bytes);
 
   return con;
+
+fail:
+  deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+  deallocate_target_usage_marks(tim, cpar->num_cams);
+  free(con0);
+  free(con);
+  optv_mem_release(fixed_bytes);
+  return NULL;
 }
 

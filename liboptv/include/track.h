@@ -15,16 +15,11 @@
 
 /* The buffer space required for this algorithm:
  
- Note that MAX_TARGETS is taken from the global M, but I want a separate
- definition because the fb created here should be local, not used outside
- this file.
- 
  MAX_CANDS is the max number of candidates sought in search volume for next
  link.
  */
 #define TR_BUFSPACE 4
 #define TR_MAX_CAMS 4
-#define MAX_TARGETS 20000
 #define MAX_CANDS 4         // max candidates, nearest neighbours
 #define ADD_PART 3          // search region 3 pix around a particle
 

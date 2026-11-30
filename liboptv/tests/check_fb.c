@@ -273,6 +273,48 @@ START_TEST(test_read_write_frame)
 }
 END_TEST
 
+START_TEST(test_read_frame_beyond_initial_capacity)
+{
+    /* A frame initialized small must grow to fit a frame with many more
+       targets than the legacy 20000 limit. */
+    frame frm, readback;
+    target t = {0, 1.5, 2.5, 4, 2, 2, 100, 3};
+    char *target_files[] = {"testing_fodder/big_cam1_", "testing_fodder/big_cam2_"};
+    char *corres_base = "testing_fodder/big_corres";
+    int cams = 2, big = 30000, frame_num = 9, i;
+    char namebuf[100];
+    
+    frame_init(&frm, cams, big);
+    for (i = 0; i < big; i++) {
+        t.pnr = i;
+        frm.targets[0][i] = t;
+        frm.targets[1][i] = t;
+    }
+    frm.num_targets[0] = frm.num_targets[1] = big;
+    frm.num_parts = big;
+    
+    fail_unless(write_frame(&frm, corres_base, NULL, NULL, target_files,
+        frame_num));
+    fail_unless(count_targets(target_files[0], frame_num) == big);
+    
+    frame_init(&readback, cams, 100);
+    fail_unless(read_frame(&readback, corres_base, NULL, NULL, target_files,
+        frame_num));
+    fail_unless(readback.max_targets >= big);
+    fail_unless(readback.num_targets[0] == big);
+    fail_unless(readback.num_targets[1] == big);
+    fail_unless(readback.num_parts == big);
+    fail_unless(readback.targets[1][big - 1].pnr == big - 1);
+    
+    free_frame(&frm);
+    free_frame(&readback);
+    sprintf(namebuf, "%s.%d", corres_base, frame_num);
+    remove(namebuf);
+    remove("testing_fodder/big_cam1_0009_targets");
+    remove("testing_fodder/big_cam2_0009_targets");
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("Frame Buffer");
 
@@ -302,6 +344,7 @@ Suite* fb_suite(void) {
     
     TCase *tc_trwf = tcase_create ("Write/read frame");
     tcase_add_test(tc_trwf, test_read_write_frame);
+    tcase_add_test(tc_trwf, test_read_frame_beyond_initial_capacity);
     suite_add_tcase (s, tc_trwf);
 
     return s;

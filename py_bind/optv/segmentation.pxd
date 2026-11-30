@@ -15,3 +15,6 @@ cdef extern from "optv/segmentation.h":
     int targ_rec (unsigned char *img, target_par *targ_par, int xmin, 
         int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
         target pix[])
+    int targ_rec_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+        int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+        target **pix)

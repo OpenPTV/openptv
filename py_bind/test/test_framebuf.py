@@ -36,6 +36,21 @@ class TestTargets(unittest.TestCase):
         self.assertEqual([targ.pos()[0] for targ in targs], [1127., 796.])
         self.assertEqual([targ.pos()[1] for targ in targs], [796., 809.])
     
+    def test_read_many_targets(self):
+        """Files with more targets than the legacy 20000 limit are read."""
+        import tempfile
+        n = 30000
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "big_")
+            with open(base + "0001_targets", "w") as f:
+                f.write("%d\n" % n)
+                for i in range(n):
+                    f.write("%d %f %f 4 2 2 100 -1\n" % (i, i * 0.5, i * 0.25))
+            targs = read_targets(base, 1)
+        self.assertEqual(len(targs), n)
+        self.assertEqual(targs[n - 1].pnr(), n - 1)
+        self.assertEqual(targs[n - 1].pos(), ((n - 1) * 0.5, (n - 1) * 0.25))
+
     def test_sort_y(self):
         """sorting on the Y coordinate in place"""
         targs = read_targets("testing_fodder/frame/cam1.", 333)

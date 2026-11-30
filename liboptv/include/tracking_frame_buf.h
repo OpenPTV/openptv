@@ -24,6 +24,7 @@ typedef struct
 target;
 
 int compare_targets(target *t1, target *t2);
+int count_targets(char *file_base, int frame_num);
 int read_targets(target buffer[], char* file_base, int frame_num);
 int write_targets(target buffer[], int num_targets, char* file_base, \
     int frame_num);
@@ -75,6 +76,7 @@ typedef struct {
 } frame;
 
 void frame_init(frame *new_frame, int num_cams, int max_targets);
+int frame_ensure_capacity(frame *self, int min_targets);
 void free_frame(frame *self);
 int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
     char *prio_file_base, char **target_file_base, int frame_num);

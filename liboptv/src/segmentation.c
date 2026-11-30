@@ -17,8 +17,107 @@ Description:
 #include "segmentation.h"
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
+#include "optv_mem.h"
 
 typedef short targpix[2];
+
+#define SEG_HINT "Reduce the image size or search area, or raise the grey " \
+    "value threshold so fewer targets are detected."
+
+/* grow_targets() makes the output array hold at least `need` targets. */
+static int grow_targets(target **pix, int *cap, int need) {
+    int newcap = (*cap < INT_MAX / 2) ? *cap * 2 : INT_MAX;
+    target *tmp;
+    
+    if (newcap < need) newcap = need;
+    if (newcap < 1024) newcap = 1024;
+    
+    if (!optv_mem_check((size_t) (newcap - *cap) * sizeof(target),
+            "the detected targets array", SEG_HINT)) return 0;
+    tmp = (target *) realloc(*pix, (size_t) newcap * sizeof(target));
+    if (tmp == NULL) {
+        optv_set_error("Out of memory growing the detected targets array to "
+            "%d targets. %s", newcap, SEG_HINT);
+        return 0;
+    }
+    *pix = tmp;
+    *cap = newcap;
+    return 1;
+}
+
+/* grow_waitlist() doubles the connectivity search queue. */
+static int grow_waitlist(targpix **wl, int *cap) {
+    targpix *tmp = (targpix *) realloc(*wl, (size_t) *cap * 2 * sizeof(targpix));
+    if (tmp == NULL) {
+        optv_set_error("Out of memory growing the connectivity search list. "
+            "A single target blob is too large: raise the grey value "
+            "threshold or lower the discontinuity limit.");
+        return 0;
+    }
+    *wl = tmp;
+    *cap *= 2;
+    return 1;
+}
+
+static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p);
+static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p);
+
+/* Legacy interfaces: the caller owns a fixed buffer of unknown size, so it 
+   cannot be grown. */
+int targ_rec (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
+{
+    int cap = INT_MAX;
+    return targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap);
+}
+
+int peak_fit (unsigned char *img, target_par *targ_par, int xmin, int xmax, 
+    int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
+{
+    int cap = INT_MAX;
+    return peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap);
+}
+
+/* targ_rec_alloc() is targ_rec() with no limit on the number of targets: it
+   allocates the output array itself, sized to what is found.
+
+   Arguments as for targ_rec(), and:
+   target **pix - receives a malloc'ed array of the targets found. The caller
+       frees it. Set to NULL on failure.
+   
+   Returns: number of targets found, or -1 on failure (out of memory or over
+   the memory budget); optv_last_error() then explains what to reduce.
+*/
+int targ_rec_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target **pix)
+{
+    int cap = 0, n;
+    *pix = NULL;
+    n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        pix, &cap);
+    if (n < 0) { free(*pix); *pix = NULL; }
+    return n;
+}
+
+/* peak_fit_alloc() is peak_fit() with the same dynamic output as 
+   targ_rec_alloc(). */
+int peak_fit_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target **pix)
+{
+    int cap = 0, n;
+    *pix = NULL;
+    n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        pix, &cap);
+    if (n < 0) { free(*pix); *pix = NULL; }
+    return n;
+}
 
 
 /*  targ_rec() thresholding and center of gravity with a peak fitting technique 
@@ -42,9 +141,11 @@ Returns:
     number of targets found.
 */
 
-int targ_rec (unsigned char *img, target_par *targ_par, int xmin, 
-    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
+static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p)
 {
+    target *pix = *pix_p;
     register int  i, j, m;
     int           n=0, n_wait=0, n_targets=0, sumg;
     int           numpix;
@@ -55,7 +156,8 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
 
     register unsigned char    gv, gvref;
 
-    targpix waitlist[2048];
+    targpix *waitlist;
+    int wl_cap = 2048;
 
     /* avoid many dereferences */
     int imx, imy;
@@ -68,8 +170,18 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
     // printf("thres %d disco %d \n", thres, disco);
 
     /* copy image to a temporary mask */
-    img0 = (unsigned char *) calloc (imx*imy, 1);
-    memcpy(img0, img, imx*imy);
+    if (!optv_mem_check((size_t) imx * imy, "the image working copy",
+            SEG_HINT)) return -1;
+    img0 = (unsigned char *) calloc ((size_t) imx*imy, 1);
+    waitlist = (targpix *) malloc(wl_cap * sizeof(targpix));
+    if (img0 == NULL || waitlist == NULL) {
+        free(img0);
+        free(waitlist);
+        optv_set_error("Out of memory copying a %dx%d image for target "
+            "recognition.", imx, imy);
+        return -1;
+    }
+    memcpy(img0, img, (size_t) imx*imy);
 
     // printf("in segmentation.c memcpy succeded\n");
 
@@ -140,6 +252,11 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
                             ya = yn;
                         if (yn > yb)
                             yb = yn;
+                        if (n_wait >= wl_cap && !grow_waitlist(&waitlist, &wl_cap)) {
+                            free(img0);
+                            free(waitlist);
+                            return -1;
+                        }
                         waitlist[n_wait][0] = xn;   waitlist[n_wait][1] = yn;
                         
                         /* Coordinates are weighted by grey value, normed 
@@ -177,6 +294,14 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
                && (ny >= targ_par->nymin) && (ny <= targ_par->nymax)
                && (sumg > targ_par->sumg_min) )
               {
+                    if (n_targets >= *cap_p) {
+                        if (!grow_targets(pix_p, cap_p, n_targets + 1)) {
+                            free(img0);
+                            free(waitlist);
+                            return -1;
+                        }
+                        pix = *pix_p;
+                    }
                     pix[n_targets].n = numpix;
                     pix[n_targets].nx = nx;
                     pix[n_targets].ny = ny;
@@ -200,8 +325,13 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
           } /*  end of if-loop  */
     }
     free(img0);
+    free(waitlist);
     /* protect pix from zero memory */
     if (n_targets < 1){
+        if (*cap_p < 1) {
+            if (!grow_targets(pix_p, cap_p, 1)) return -1;
+            pix = *pix_p;
+        }
         pix[0].n = 1;
         pix[0].nx = 1;
         pix[0].ny = 1;
@@ -241,8 +371,11 @@ Returns:
     number of targets found.
 */
 
-int peak_fit (unsigned char *img, target_par *targ_par, int xmin, int xmax, 
-int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
+static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p)
+{
+    target *pix = *pix_p;
     int imx, imy; /* save dereferencing of same in cpar */
     int           n_peaks=0;        /* # of peaks detected */
     int           n_wait;               /* size of waitlist for connectivity */
@@ -260,11 +393,12 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
     unsigned char gv, gvref;      /* current and reference greyvalue */
     unsigned char gv1, gv2;           /* greyvalues for profile test */
     double        x1,x2,y1,y2,s12;    /* values for profile test */
-    short         *label_img;           /* target number labeling */
+    int           *label_img;           /* target number labeling */
     /* the following were not assigned, probably from globals */
-    int nmax = 1024; 
+    int peaks_cap = 1024;   /* grows as needed, there is no peak limit */
     peak          *peaks, *ptr_peak;    /* detected peaks */
-    targpix       waitlist[2048];     /* pix to be tested for connectivity */
+    targpix       *waitlist;          /* pix to be tested for connectivity */
+    int           wl_cap = 2048;
 
     imx = cpar->imx;
     imy = cpar->imy;
@@ -273,8 +407,19 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
     disco = targ_par->discont;
 
     /* allocate memory */
-    label_img = (short *) calloc (imx*imy, sizeof(short));
-    peaks = (peak *) calloc (4*nmax, sizeof(peak));
+    if (!optv_mem_check((size_t) imx * imy * sizeof(int), 
+            "the image labeling buffer", SEG_HINT)) return -1;
+    label_img = (int *) calloc ((size_t) imx*imy, sizeof(int));
+    peaks = (peak *) calloc (peaks_cap, sizeof(peak));
+    waitlist = (targpix *) malloc(wl_cap * sizeof(targpix));
+    if (label_img == NULL || peaks == NULL || waitlist == NULL) {
+        free(label_img);
+        free(peaks);
+        free(waitlist);
+        optv_set_error("Out of memory labeling a %dx%d image for target "
+            "recognition.", imx, imy);
+        return -1;
+    }
     ptr_peak = peaks;
 
 
@@ -300,6 +445,29 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
            &&   gv >= *(img + n+imx+1) )
             {
               /* label peak in label_img, initialize peak */
+              if (n_peaks >= peaks_cap) {
+                  int new_cap = peaks_cap * 2;
+                  peak *tmp;
+                  
+                  if (!optv_mem_check((size_t) (new_cap - peaks_cap) 
+                          * sizeof(peak), "the detected peaks list", 
+                          SEG_HINT)) tmp = NULL;
+                  else {
+                      tmp = (peak *) realloc(peaks, new_cap * sizeof(peak));
+                      if (tmp == NULL) 
+                          optv_set_error("Out of memory growing the peaks "
+                              "list to %d peaks. %s", new_cap, SEG_HINT);
+                  }
+                  if (tmp == NULL) {
+                      free(label_img); free(peaks); free(waitlist);
+                      return -1;
+                  }
+                  peaks = tmp;
+                  peaks_cap = new_cap;
+                  memset(peaks + n_peaks, 0, 
+                      (peaks_cap - n_peaks) * sizeof(peak));
+              }
+              ptr_peak = peaks + n_peaks;
               n_peaks++;
               *(label_img + n) = n_peaks;
               ptr_peak->pos = n;
@@ -351,6 +519,11 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
                         {
                           *(label_img + imx*yn + xn) = n_peaks;
 
+                          if (n_wait >= wl_cap && 
+                              !grow_waitlist(&waitlist, &wl_cap)) {
+                              free(label_img); free(peaks); free(waitlist);
+                              return -1;
+                          }
                           waitlist[n_wait][0] = xn; waitlist[n_wait][1] = yn;
                           n_wait++;
                         }
@@ -481,6 +654,14 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
         {
           sumg = peaks[i].sumg;
 
+          if (n_target >= *cap_p) {
+              if (!grow_targets(pix_p, cap_p, n_target + 1)) {
+                  free(label_img); free(peaks); free(waitlist);
+                  return -1;
+              }
+              pix = *pix_p;
+          }
+
           /* target coordinates */
           pix[n_target].x = 0.5 + peaks[i].x / sumg;
           pix[n_target].y = 0.5 + peaks[i].y / sumg;
@@ -499,6 +680,7 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
     
     free (label_img);
     free (peaks);
+    free (waitlist);
 
     return (n_target);
 }

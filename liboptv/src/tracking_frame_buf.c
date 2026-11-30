@@ -10,6 +10,7 @@ reading targets, correspondences, etc.
 #include <stdio.h>
 #include <stdlib.h>
 #include "tracking_frame_buf.h"
+#include "optv_mem.h"
 
 /* Check that target t1 is equal to target t2, i.e. all their fields are equal.
  * 
@@ -24,6 +25,38 @@ int compare_targets(target *t1, target *t2) {
         (t1->pnr == t2->pnr) && (t1->x == t2->x) && (t1->y == t2->y) && \
         (t1->n == t2->n) && (t1->nx == t2->nx) && (t1->ny == t2->ny) && \
         (t1->sumg == t2->sumg) && (t1->tnr == t2->tnr));
+}
+
+/* target_file_name() builds the name of a targets file. */
+static void target_file_name(char *out, char *file_base, int frame_num) {
+    if (frame_num > 0) {
+        snprintf(out, STR_MAX_LEN + 1, "%s%04d%s", file_base, frame_num,
+            "_targets");
+    } else {
+        snprintf(out, STR_MAX_LEN + 1, "%s%s", file_base, "_targets");
+    }
+}
+
+/* count_targets() reads only the header of a targets file, to find out how
+ * many targets it holds, so that a big enough buffer can be allocated before
+ * calling read_targets().
+ *
+ * Returns:
+ * the number of targets declared in the file, or -1 if an error occurred.
+ */
+int count_targets(char *file_base, int frame_num) {
+    FILE *filein;
+    int num_targets;
+    char filename[STR_MAX_LEN + 1];
+
+    target_file_name(filename, file_base, frame_num);
+    filein = fopen(filename, "r");
+    if (!filein) return -1;
+
+    if (fscanf(filein, "%d", &num_targets) != 1 || num_targets < 0)
+        num_targets = -1;
+    fclose(filein);
+    return num_targets;
 }
 
 /* Reads targets from a file. The number of targets is read from the first
@@ -46,12 +79,7 @@ int read_targets(target buffer[], char* file_base, int frame_num) {
     int	tix, num_targets, scanf_ok;
     char filein[STR_MAX_LEN + 1];
 
-    if (frame_num > 0) {
-        sprintf(filein, "%s%04d%s", file_base, frame_num, "_targets");
-    } else {
-        strncpy(filein, file_base, STR_MAX_LEN);
-        strncat(filein, "_targets", STR_MAX_LEN);
-    }
+    target_file_name(filein, file_base, frame_num);
     
     FILEIN = fopen (filein, "r");
     if (! FILEIN) {
@@ -438,7 +466,7 @@ void frame_init(frame *new_frame, int num_cams, int max_targets) {
     new_frame->correspond = (corres *) calloc(max_targets, sizeof(corres));
     
     new_frame->targets = (target**) calloc(num_cams, sizeof(target*));
-    new_frame->num_targets = (int *) calloc(max_targets, sizeof(int));
+    new_frame->num_targets = (int *) calloc(num_cams, sizeof(int));
     
     for (cam = 0; cam < num_cams; cam++) {
         new_frame->targets[cam] = \
@@ -449,6 +477,54 @@ void frame_init(frame *new_frame, int num_cams, int max_targets) {
     new_frame->num_cams = num_cams;
     new_frame->max_targets = max_targets;
     new_frame->num_parts = 0;
+}
+
+/* frame_ensure_capacity() grows the per-frame buffers (targets of each
+ * camera, path info and correspondences) so that each can hold at least
+ * min_targets elements. Existing data is preserved; new space is zeroed.
+ * Never shrinks.
+ *
+ * Returns:
+ * 1 on success, 0 if memory could not be allocated (frame left valid, with
+ * its previous capacity).
+ */
+int frame_ensure_capacity(frame *self, int min_targets) {
+    int cam, old = self->max_targets;
+    void *tmp;
+
+    if (min_targets <= old) return 1;
+
+    if (!optv_mem_check((size_t) (min_targets - old) * 
+            (self->num_cams * sizeof(target) + sizeof(P) + sizeof(corres)),
+            "the frame buffers", 
+            "Reduce the number of targets per image, or the number of "
+            "frames kept in the tracking buffer.")) 
+        return 0;
+
+    for (cam = 0; cam < self->num_cams; cam++) {
+        tmp = realloc(self->targets[cam], min_targets * sizeof(target));
+        if (tmp == NULL) goto nomem;
+        self->targets[cam] = (target *) tmp;
+        memset(self->targets[cam] + old, 0, (min_targets - old) * sizeof(target));
+    }
+
+    tmp = realloc(self->path_info, min_targets * sizeof(P));
+    if (tmp == NULL) goto nomem;
+    self->path_info = (P *) tmp;
+    memset(self->path_info + old, 0, (min_targets - old) * sizeof(P));
+
+    tmp = realloc(self->correspond, min_targets * sizeof(corres));
+    if (tmp == NULL) goto nomem;
+    self->correspond = (corres *) tmp;
+    memset(self->correspond + old, 0, (min_targets - old) * sizeof(corres));
+
+    self->max_targets = min_targets;
+    return 1;
+
+nomem:
+    optv_set_error("Out of memory growing the frame buffers to %d targets. "
+        "Reduce the number of targets per image.", min_targets);
+    return 0;
 }
 
 /* free_frame() frees all memory allocated for the frame arrays.
@@ -499,7 +575,21 @@ int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
     char *prio_file_base, char **target_file_base,
     int frame_num)
 {
-    int cam;
+    int cam, needed = 0, count;
+    char fname[STR_MAX_LEN + 1];
+    FILE *fp;
+    
+    /* Grow buffers if the files hold more than the frame was allocated for. */
+    for (cam = 0; cam < self->num_cams; cam++) {
+        count = count_targets(target_file_base[cam], frame_num);
+        if (count > needed) needed = count;
+    }
+    snprintf(fname, sizeof(fname), "%s.%d", corres_file_base, frame_num);
+    if ((fp = fopen(fname, "r")) != NULL) {
+        if (fscanf(fp, "%d", &count) == 1 && count > needed) needed = count;
+        fclose(fp);
+    }
+    if (!frame_ensure_capacity(self, needed)) return 0;
     
     self->num_parts = read_path_frame(self->correspond, self->path_info,
         corres_file_base, linkage_file_base, prio_file_base, frame_num);

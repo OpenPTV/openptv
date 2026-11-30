@@ -9,6 +9,7 @@
 */
 
 #include <check.h>
+#include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -272,10 +273,10 @@ START_TEST(test_pairwise_matching)
                     correct_pnr = 15 - corrected[cam][list[cam][subcam][part].p1].pnr;
                 }
                 
-                for (cand = 0; cand < MAXCAND; cand++) {
+                for (cand = 0; cand < list[cam][subcam][part].n; cand++) {
                     if (corrected[subcam][list[cam][subcam][part].p2[cand]].pnr == correct_pnr) break;
                 }
-                fail_if(cand == MAXCAND);
+                fail_if(cand == list[cam][subcam][part].n);
             }
         }
     }
@@ -284,7 +285,7 @@ START_TEST(test_pairwise_matching)
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
     free(corrected);
-    deallocate_adjacency_lists(list, cpar->num_cams);
+    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
 }
 END_TEST
 
@@ -322,7 +323,7 @@ START_TEST(test_four_camera_matching)
     /* Clean up */
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
-    deallocate_adjacency_lists(list, cpar->num_cams);
+    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
     free(con);
 }
 END_TEST
@@ -368,7 +369,7 @@ START_TEST(test_three_camera_matching)
     match_pairs(list, corrected, frm, vpar, cpar, calib);
     
     con = (n_tupel *) malloc(4*16*sizeof(n_tupel));
-    tusage = safely_allocate_target_usage_marks(cpar->num_cams);
+    tusage = safely_allocate_target_usage_marks(cpar->num_cams, 16);
     
     /* high accept corr bcz of closeness to epipolar lines. */
     matched = three_camera_matching(list, 4, frm->num_targets, 100000., con, 
@@ -379,7 +380,7 @@ START_TEST(test_three_camera_matching)
     /* Clean up */
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
-    deallocate_adjacency_lists(list, cpar->num_cams);
+    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
     deallocate_target_usage_marks(tusage, cpar->num_cams);
     free(con);
     free(vpar);
@@ -424,7 +425,7 @@ START_TEST(test_two_camera_matching)
     match_pairs(list, corrected, frm, vpar, cpar, calib);
     
     con = (n_tupel *) malloc(4*16*sizeof(n_tupel));
-    tusage = safely_allocate_target_usage_marks(cpar->num_cams);
+    tusage = safely_allocate_target_usage_marks(cpar->num_cams, 16);
     
     /* high accept corr bcz of closeness to epipolar lines. */
     matched = consistent_pair_matching(list, 2, frm->num_targets, 10000., con, 
@@ -435,7 +436,7 @@ START_TEST(test_two_camera_matching)
     /* Clean up */
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
-    deallocate_adjacency_lists(list, cpar->num_cams);
+    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
     deallocate_target_usage_marks(tusage, cpar->num_cams);
     free(con);
     free(vpar);
@@ -475,6 +476,46 @@ START_TEST(test_correspondences)
 END_TEST
 
 
+START_TEST(test_correspondences_memory_budget)
+{
+    /* When the memory budget is too small, correspondences() returns NULL
+       with an explanatory error, and gives all its reservations back. */
+    frame *frm;
+    Calibration *calib[4];
+    volume_par *vpar;
+    control_par *cpar;
+    coord_2d **corrected;
+    n_tupel *con;
+    int match_counts[4];
+    size_t reserved_before = optv_mem_reserved();
+    
+    fail_if((cpar = read_control_par("testing_fodder/parameters/ptv.par"))== 0);
+    fail_if((vpar = read_volume_par("testing_fodder/parameters/criteria.par"))==0);
+    cpar->mm->n2[0] = 1.0001;
+    cpar->mm->n3 = 1.0001;
+    read_all_calibration(calib, cpar);
+    frm = generate_test_set(calib, cpar, vpar);
+    corrected = correct_frame(frm, calib, cpar, 0.0001);
+    
+    optv_clear_error();
+    optv_set_memory_limit(1000);
+    con = correspondences(frm, corrected, vpar, cpar, calib, match_counts);
+    optv_set_memory_limit(0);
+    
+    fail_unless(con == NULL);
+    fail_unless(strstr(optv_last_error(), "memory") != NULL);
+    fail_unless(optv_mem_reserved() == reserved_before);
+    optv_clear_error();
+    
+    /* and with the default budget the same data is matched and balanced. */
+    con = correspondences(frm, corrected, vpar, cpar, calib, match_counts);
+    fail_unless(con != NULL);
+    fail_unless(match_counts[3] == 16);
+    fail_unless(optv_mem_reserved() == reserved_before);
+    free(con);
+}
+END_TEST
+
 Suite* corresp_suite(void) {
     Suite *s = suite_create ("Testing correspondences");
 
@@ -496,6 +537,7 @@ Suite* corresp_suite(void) {
     
     tc = tcase_create ("Calibration target correspondences");
     tcase_add_test(tc, test_correspondences);
+    tcase_add_test(tc, test_correspondences_memory_budget);
     suite_add_tcase (s, tc);
     
     tc = tcase_create ("Pairwise matching");

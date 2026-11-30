@@ -19,7 +19,7 @@ cdef extern from "optv/tracking_run.h":
 
 cdef extern from "optv/track.h":
     cdef enum:
-        TR_BUFSPACE, MAX_TARGETS
+        TR_BUFSPACE
     void track_forward_start(tracking_run *tr)
     void trackcorr_c_loop(tracking_run *run_info, int step)
     void trackcorr_c_finish(tracking_run *run_info, int step)

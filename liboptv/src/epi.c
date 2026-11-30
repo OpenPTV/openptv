@@ -109,9 +109,10 @@ void epi_mm_2D (double xl, double yl, Calibration *cal1, mm_np *mmp, volume_par 
     int sumg - same, for the grey value.
     
     Outputs:
-    candidate cand[] - array of candidate properties. The .pnr property of cand
-        points to an index in the x-sorted corrected detections array 
-        (``crd``).
+    candidate cand[] - array of candidate properties, which must have room for
+        ``num`` elements (there is no cap on candidates other than the number
+        of targets). The .pnr property of cand points to an index in the 
+        x-sorted corrected detections array (``crd``).
     
     Extra configuration Arguments:
     volume_par *vpar - observed volume dimensions.
@@ -217,10 +218,8 @@ int find_candidate (coord_2d *crd, target *pix, int num,
       /* Enforce minimum quality values  and maximum candidates */
       if (qn < vpar->cn || qnx < vpar->cnx || qny < vpar->cny ||
           qsumg <= vpar->csumg) continue;
-      if (count >= MAXCAND){ 
-          printf("More candidates than (%d): %d\n", MAXCAND, count); 
-          return count; 
-      }
+      /* No cap on the number of candidates: cand[] must hold up to `num`
+         elements, which is the most that can ever be found. */
             
       /* empirical correlation coefficient from shape and brightness 
          parameters */

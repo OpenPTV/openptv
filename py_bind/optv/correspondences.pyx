@@ -17,6 +17,7 @@ ITYPE = np.intp  # Add explicit integer type
 ctypedef np.float64_t DTYPE_t
 ctypedef np.intp_t ITYPE_t  # Add integer type definition
 
+from optv.memory cimport optv_clear_error, optv_last_error
 from optv.transforms cimport pixel_to_metric, dist_to_flat
 from optv.parameters cimport ControlParams, VolumeParams
 from optv.calibration cimport Calibration
@@ -184,8 +185,17 @@ def correspondences(list img_pts, list flat_coords, list cals,
         corrected[cam] = (<MatchedCoords>flat_coords[cam]).buf
         
     # The biz:
+    optv_clear_error()
     corresp_buf = corresp(&frm, corrected, 
         vparam._volume_par, cparam._control_par, calib, match_counts)
+    
+    if corresp_buf == NULL:
+        free(frm.targets)
+        free(frm.num_targets)
+        free(calib)
+        free(corrected)
+        free(match_counts)
+        raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
     
     # Distribute data to return structures:
     sorted_pos = [None]*(num_cams - 1)
@@ -224,6 +234,7 @@ def correspondences(list img_pts, list flat_coords, list cals,
     free(frm.targets)
     free(frm.num_targets)
     free(calib)
+    free(corrected)
     free(match_counts)
     free(corresp_buf) # Note this for future returning of correspondences.
     

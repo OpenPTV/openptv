@@ -7,9 +7,11 @@
 #include "parameters.h"
 #include "calibration.h"
 #include "epi.h"
+#include "optv_mem.h"
 
-#define nmax 20240
-
+/* Minimal scratch size (in targets) for candidate matches. Larger frames get
+   proportionally more. */
+#define MIN_SCRATCH_TARGETS 20240
 
 typedef struct
 {
@@ -23,9 +25,9 @@ typedef struct
 {
   int    	p1;	       	/* point number of master point */
   int    	n;	       	/* # of candidates */
-  int    	p2[MAXCAND];	/* point numbers of candidates */
-  double	corr[MAXCAND];	/* feature based correlation coefficient */
-  double	dist[MAXCAND];	/* distance perpendicular to epipolar line */
+  int    	*p2;	       	/* point numbers of candidates (n elements) */
+  double	*corr;	       	/* feature based correlation coefficient */
+  double	*dist;	       	/* distance perpendicular to epipolar line */
 }
 correspond;	       	/* correspondence candidates */
 
@@ -46,12 +48,13 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
 
 
 /* subcomponents of correspondences, may be separately useful. */
-int** safely_allocate_target_usage_marks(int num_cams);
+int** safely_allocate_target_usage_marks(int num_cams, int max_targets);
 void deallocate_target_usage_marks(int** tusage, int num_cams);
 
 int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams, 
     int *target_counts);
-void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams);
+void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams,
+    int *target_counts);
 
 int four_camera_matching(correspond *list[4][4], int base_target_count, 
     double accept_corr, n_tupel *scratch, int scratch_size);
@@ -62,7 +65,7 @@ int consistent_pair_matching(correspond *list[4][4], int num_cams,
     int *target_counts, double accept_corr, n_tupel *scratch, int scratch_size,
     int** tusage);
 
-void match_pairs(correspond *list[4][4], coord_2d **corrected, 
+int match_pairs(correspond *list[4][4], coord_2d **corrected, 
     frame *frm, volume_par *vpar, control_par *cpar, Calibration **calib);
 
 #endif
