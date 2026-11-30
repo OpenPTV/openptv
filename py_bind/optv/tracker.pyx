@@ -10,6 +10,7 @@ from optv.parameters cimport ControlParams, TrackingParams, SequenceParams, \
     VolumeParams
 from optv.orientation cimport cal_list2arr
 from optv.tracking_framebuf cimport fb_free
+from optv.memory cimport optv_last_error
 
 # External C functions from tracking_run.h should be declared in tracker.pxd
 # Initial per-frame buffer capacity; frames grow automatically when needed.
@@ -79,13 +80,28 @@ cdef class Tracker:
             naming['corres'], naming['linkage'], naming['prio'], 
             cal_list2arr(cals), flatten_tol)
     
+    cdef int _check(self, bint ok) except -1:
+        # The frame buffer is unusable after running out of memory, so also
+        # remember that, and don't let a half-done step be written to disk.
+        if not ok:
+            self._failed = True
+            raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+        if self._failed:
+            raise RuntimeError("Tracking ran out of memory earlier. Call "
+                "restart() to start over.")
+        return 0
+    
+    cdef int _start(self) except -1:
+        self._failed = False
+        return self._check(track_forward_start(self.run_info))
+    
     def restart(self):
         """
         Prepare a tracking run. Sets up initial buffers and performs the
         one-time calculations used throughout the loop.
         """
         self.step = self.run_info.seq_par.first
-        track_forward_start(self.run_info)
+        self._start()
     
     def step_forward(self):
         """
@@ -94,7 +110,8 @@ cdef class Tracker:
         if self.step >= self.run_info.seq_par.last:
             return False
         
-        trackcorr_c_loop(self.run_info, self.step)
+        self._check(True)
+        self._check(trackcorr_c_loop(self.run_info, self.step))
         self.step += 1
         return True        
     
@@ -102,16 +119,17 @@ cdef class Tracker:
         """
         Finish a tracking run.
         """
+        self._check(True)
         trackcorr_c_finish(self.run_info, self.step)
     
     def full_forward(self):
         """
         Do a full tracking run from restart to finalize.
         """
-        track_forward_start(self.run_info)
+        self._start()
         for step in range(
                 self.run_info.seq_par.first, self.run_info.seq_par.last):
-            trackcorr_c_loop(self.run_info, step)
+            self._check(trackcorr_c_loop(self.run_info, step))
         trackcorr_c_finish(self.run_info, self.run_info.seq_par.last)
 
     def step_forward_3d(self):
@@ -121,7 +139,8 @@ cdef class Tracker:
         if self.step >= self.run_info.seq_par.last:
             return False
 
-        track3d_loop(self.run_info, self.step)
+        self._check(True)
+        self._check(track3d_loop(self.run_info, self.step))
         self.step += 1
         return True 
 
@@ -129,10 +148,10 @@ cdef class Tracker:
         """
         Do a full tracking run from restart to finalize.
         """
-        track_forward_start(self.run_info)
+        self._start()
         for step in range(
                 self.run_info.seq_par.first, self.run_info.seq_par.last):
-            track3d_loop(self.run_info, step)
+            self._check(track3d_loop(self.run_info, step))
         trackcorr_c_finish(self.run_info, self.run_info.seq_par.last)
 
     def full_backward(self):
@@ -140,7 +159,9 @@ cdef class Tracker:
         Does a full backward run on existing tracking results. so make sure
         results exist or it will explode in your face.
         """
-        trackback_c(self.run_info)
+        # Reads its frames anew, so an earlier failure doesn't matter.
+        self._failed = False
+        self._check(not (trackback_c(self.run_info) < 0))
         
     def current_step(self):
         return self.step

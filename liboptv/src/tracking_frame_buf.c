@@ -217,6 +217,19 @@ int compare_path_info(P *p1, P *p2) {
  * int cand - the candidate's index in next frame's target list.
  */
 void register_link_candidate(P *self, fitness_t fitness, int cand) {
+    int i, worst = 0;
+    
+    /* The list is full: keep the best POSI candidates (lower is better). */
+    if (self->inlist >= POSI) {
+        for (i = 1; i < POSI; i++)
+            if (self->decis[i] > self->decis[worst]) worst = i;
+        if (fitness < self->decis[worst]) {
+            self->decis[worst] = fitness;
+            self->linkdecis[worst] = cand;
+        }
+        return;
+    }
+    
     self->decis[self->inlist] = fitness;
     self->linkdecis[self->inlist] = cand;
     self->inlist++;
@@ -551,6 +564,33 @@ void free_frame(frame *self) {
     self->targets = NULL;
 }
 
+/* count_path_records() counts the particle records in a correspondences file.
+ * The count in the file's header is not used because read_path_frame() doesn't
+ * use it either, it reads to the end of file.
+ *
+ * Returns:
+ * an upper bound on the number of records read_path_frame() will write.
+ */
+static int count_path_records(char *corres_file_base, int frame_num) {
+    char fname[STR_MAX_LEN + 1];
+    FILE *fp;
+    int c, in_word = 0;
+    long words = 0;
+    
+    snprintf(fname, sizeof(fname), "%s.%d", corres_file_base, frame_num);
+    if ((fp = fopen(fname, "r")) == NULL) return 0;
+    
+    while ((c = getc(fp)) != EOF) {
+        if (c == ' ' || (c >= '\t' && c <= '\r')) in_word = 0;
+        else if (!in_word) { in_word = 1; words++; }
+    }
+    fclose(fp);
+    
+    /* One header word, then 8 per record. A partial record is also written
+       to before it is rejected, and so is the first record of an empty file. */
+    return (int) (words / 8) + 1;
+}
+
 /* read_frame() reads all of the frame associated data: correspondences,
  * targets, and whatever else is needed. Mark files to be ignored by passing 
  * NULL as name (only the path-info and prio files).
@@ -575,19 +615,13 @@ int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
     char *prio_file_base, char **target_file_base,
     int frame_num)
 {
-    int cam, needed = 0, count;
-    char fname[STR_MAX_LEN + 1];
-    FILE *fp;
+    int cam, needed, count;
     
     /* Grow buffers if the files hold more than the frame was allocated for. */
+    needed = count_path_records(corres_file_base, frame_num);
     for (cam = 0; cam < self->num_cams; cam++) {
         count = count_targets(target_file_base[cam], frame_num);
         if (count > needed) needed = count;
-    }
-    snprintf(fname, sizeof(fname), "%s.%d", corres_file_base, frame_num);
-    if ((fp = fopen(fname, "r")) != NULL) {
-        if (fscanf(fp, "%d", &count) == 1 && count > needed) needed = count;
-        fclose(fp);
     }
     if (!frame_ensure_capacity(self, needed)) return 0;
     
@@ -654,6 +688,20 @@ void fb_free(framebuf_base *self) {
 
 int fb_read_frame_at_end(framebuf_base *self, int frame_num, int read_links) {
     return self->_vptr->read_frame_at_end(self, frame_num, read_links);
+}
+
+/* fb_load_frame_at_end() is fb_read_frame_at_end() for tracking, where a frame
+ * that is missing or has no particles is normal, but one that doesn't fit in
+ * memory is not: the buffer then doesn't hold the data that was asked for.
+ *
+ * Returns:
+ * 0 if the frame did not fit in memory (optv_last_error() has the details), 
+ * otherwise 1.
+ */
+int fb_load_frame_at_end(framebuf_base *self, int frame_num, int read_links) {
+    optv_clear_error();
+    if (fb_read_frame_at_end(self, frame_num, read_links)) return 1;
+    return optv_last_error()[0] == '\0';
 }
 
 int fb_write_frame_from_start(framebuf_base *self, int frame_num) {

@@ -16,6 +16,7 @@
 #include <math.h>
 #include "track.h"
 #include "calibration.h"
+#include "optv_mem.h"
 #include <sys/types.h>
 #include <sys/stat.h>
 
@@ -842,9 +843,220 @@ START_TEST(test_new_particle)
 }
 END_TEST
 
+START_TEST(test_add_particle_capacity)
+{
+    frame frm;
+    vec3d pos = {1., 2., 3.};
+    int inds[TR_MAX_CAMS][MAX_CANDS], cam, i;
+    
+    for (cam = 0; cam < TR_MAX_CAMS; cam++)
+        for (i = 0; i < MAX_CANDS; i++) inds[cam][i] = PT_UNUSED;
+
+    /* A full frame grows, keeping its content. */
+    frame_init(&frm, 2, 8);
+    frm.num_parts = 8;
+    frm.path_info[7].x[0] = 42.;
+    frm.targets[1][7].pnr = 7;
+    for (i = 0; i < 100; i++)
+        fail_unless(add_particle(&frm, pos, inds) == 8 + i);
+    fail_unless(frm.num_parts == 108);
+    fail_unless(frm.max_targets >= 108);
+    fail_unless(frm.path_info[7].x[0] == 42.);
+    fail_unless(frm.targets[1][7].pnr == 7);
+    fail_unless(frm.path_info[107].x[2] == 3.);
+    free_frame(&frm);
+    
+    /* An empty frame is read as num_parts == -1; the first index is 0. */
+    frame_init(&frm, 2, 8);
+    frm.num_parts = -1;
+    fail_unless(add_particle(&frm, pos, inds) == 0);
+    fail_unless(frm.num_parts == 1);
+    free_frame(&frm);
+    
+    /* No memory: reported, and the frame is untouched. */
+    frame_init(&frm, 2, 8);
+    frm.num_parts = 8;
+    optv_set_memory_limit(1);
+    fail_unless(add_particle(&frm, pos, inds) == -1);
+    optv_set_memory_limit(0);
+    fail_unless(frm.num_parts == 8);
+    fail_unless(optv_last_error()[0] != '\0');
+    optv_clear_error();
+    free_frame(&frm);
+}
+END_TEST
+
+#define BIG_PARTS 25000
+
+/* big_scene() writes 5 frames holding one real particle (index 0) moving at
+   constant speed and `fill` far-away fillers. In the 3rd frame the particle's
+   targets exist but it has no 3D correspondence, so with tpar->add tracking
+   has to create it. If `empty_third`, that frame has no particles at all. */
+static tracking_run *big_scene(Calibration *calib[], int fill, int empty_third) 
+{
+    char name[256];
+    char added_name[] = "cal/cam1.tif.addpar";
+    char *targ_base[3];
+    control_par *cpar;
+    sequence_par *spar;
+    track_par *tpar;
+    volume_par *vpar;
+    frame frm;
+    vec2d pix;
+    vec3d pos;
+    int cam, f, i, real, n;
+
+    fail_unless(chdir("testing_fodder") == 0);
+    for (cam = 0; cam < 3; cam++) {
+        sprintf(name, "cal/sym_cam%d.tif.ori", cam + 1);
+        calib[cam] = read_calibration(name, added_name, NULL);
+    }
+    fail_unless(chdir("track/") == 0);
+    
+    spar = read_sequence_par("parameters/sequence_newpart.par", 3);
+    cpar = read_control_par("parameters/control_newpart.par");
+    tpar = read_track_par("parameters/track.par");
+    vpar = read_volume_par("parameters/criteria.par");
+    spar->first = 10001;
+    spar->last = 10005;
+    for (cam = 0; cam < 3; cam++) {
+        targ_base[cam] = (char *) malloc(64);
+        sprintf(targ_base[cam], "big_img%d.", cam);
+        spar->img_base_name[cam] = targ_base[cam];
+    }
+    
+    frame_init(&frm, 3, fill + 2);
+    for (f = 0; f < 5; f++) {
+        real = (f != 2);
+        n = 0;
+        pos[0] = 0.01*f; pos[1] = 0.; pos[2] = 0.;
+        for (cam = 0; cam < 3; cam++) {
+            point_to_pixel(pix, pos, calib[cam], cpar);
+            frm.num_targets[cam] = 1;
+            frm.targets[cam][0] = (target) {0, pix[0], pix[1], 25, 5, 5, 10, 
+                real ? 0 : -1};
+        }
+        if (real || !empty_third) {
+            for (i = real ? 0 : 1; i <= fill; i++, n++) {
+                frm.path_info[n].prev = PREV_NONE;
+                frm.path_info[n].next = NEXT_NONE;
+                frm.path_info[n].x[0] = (i == 0) ? pos[0] : 5000. + 100.*i;
+                frm.path_info[n].x[1] = 0.;
+                frm.path_info[n].x[2] = 0.;
+                frm.correspond[n].nr = n + 1;
+                for (cam = 0; cam < 4; cam++)
+                    frm.correspond[n].p[cam] = (i == 0 && cam < 3) ? 0 : -1;
+            }
+        }
+        frm.num_parts = n;
+        fail_unless(write_frame(&frm, "big_parts", "big_links", NULL, 
+            targ_base, 10001 + f));
+    }
+    free_frame(&frm);
+    
+    return tr_new(spar, tpar, vpar, cpar, 4, 10, "big_parts", "big_links", 
+        NULL, calib, 0.1);
+}
+
+static void big_scene_clean(void) {
+    char name[64];
+    int f, cam;
+    for (f = 10001; f <= 10005; f++) {
+        sprintf(name, "big_parts.%d", f); remove(name);
+        sprintf(name, "big_links.%d", f); remove(name);
+        for (cam = 0; cam < 3; cam++) {
+            sprintf(name, "big_img%d.%d_targets", cam, f); remove(name);
+        }
+    }
+}
+
+START_TEST(test_track_add_beyond_legacy_limit)
+{
+    /* A frame with more than 20000 particles, filled to capacity, to which
+       tracking adds the particle that has targets but no correspondence. */
+    Calibration *calib[3];
+    tracking_run *run = big_scene(calib, BIG_PARTS, 0);
+    frame *third;
+    
+    run->tpar->add = 1;
+    fail_unless(track_forward_start(run));
+    third = run->fb->buf[3];
+    fail_unless(third->num_parts == BIG_PARTS);
+    fail_unless(third->max_targets >= BIG_PARTS);
+    third->max_targets = BIG_PARTS; /* full, so adding must grow it */
+    
+    fail_unless(trackcorr_c_loop(run, 10001));
+    fail_unless(third->num_parts == BIG_PARTS + 1, "no particle was added");
+    fail_unless(third->max_targets > BIG_PARTS);
+    fail_unless(fabs(third->path_info[BIG_PARTS].x[0] - 0.02) < 0.01);
+    fail_unless(third->targets[0][0].tnr == BIG_PARTS);
+    
+    fail_unless(trackcorr_c_loop(run, 10002));
+    /* buf[0] is now frame 2, whose particle links to the added one. */
+    fail_unless(run->fb->buf[0]->path_info[0].next == BIG_PARTS);
+    big_scene_clean();
+}
+END_TEST
+
+START_TEST(test_track_empty_frame)
+{
+    /* An empty frame is not an error. Nothing is added to it: its targets
+       are not read. */
+    Calibration *calib[3];
+    tracking_run *run = big_scene(calib, 0, 1);
+    frame *third;
+    
+    run->tpar->add = 1;
+    fail_unless(track_forward_start(run));
+    third = run->fb->buf[3];
+    fail_unless(third->num_parts == -1);
+    fail_unless(trackcorr_c_loop(run, 10001));
+    fail_unless(trackcorr_c_loop(run, 10002));
+    fail_unless(third->num_parts == -1);
+    big_scene_clean();
+}
+END_TEST
+
+START_TEST(test_track_reports_memory_failure)
+{
+    Calibration *calib[3];
+    tracking_run *run = big_scene(calib, BIG_PARTS, 0);
+    FILE *f;
+    
+    /* while reading the first frames */
+    optv_set_memory_limit(1000);
+    fail_unless(track_forward_start(run) == 0);
+    fail_unless(trackback_c(run) < 0);
+    optv_set_memory_limit(0);
+    
+    /* while adding a particle: no output is written for that step */
+    run->tpar->add = 1;
+    fail_unless(track_forward_start(run));
+    run->fb->buf[3]->max_targets = run->fb->buf[3]->num_parts; /* full */
+    remove("big_links.10001");
+    optv_set_memory_limit(1); /* not even one more particle */
+    fail_unless(trackcorr_c_loop(run, 10001) == 0);
+    optv_set_memory_limit(0);
+    fail_unless((f = fopen("big_links.10001", "r")) == NULL);
+    
+    /* a missing file is still not an error */
+    remove("big_parts.10002");
+    fail_unless(track_forward_start(run));
+    big_scene_clean();
+}
+END_TEST
+
 Suite* track_suite(void) {
     Suite *s = suite_create ("track");
-    TCase *tc = tcase_create ("predict test");
+    TCase *tc = tcase_create ("particle addition and memory");
+    tcase_set_timeout(tc, 120);
+    tcase_add_test(tc, test_add_particle_capacity);
+    tcase_add_test(tc, test_track_add_beyond_legacy_limit);
+    tcase_add_test(tc, test_track_empty_frame);
+    tcase_add_test(tc, test_track_reports_memory_failure);
+    suite_add_tcase (s, tc);
+
+    tc = tcase_create ("predict test");
     tcase_add_test(tc, test_predict);
     suite_add_tcase (s, tc);
 

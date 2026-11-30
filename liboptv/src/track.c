@@ -30,6 +30,7 @@
 #include "track.h"
 #include <stdlib.h>
 #include <stdio.h>
+#include <limits.h>
 #define _USE_MATH_DEFINES
 #include <math.h>
 
@@ -43,18 +44,22 @@
    Arguments:
    tracking_run *tr - an object holding the per-run tracking parameters, and
       a frame buffer with 4 positions.
+   
+   Returns:
+   1 on success, 0 if a frame did not fit in memory.
 */
-void track_forward_start(tracking_run *tr) {
+int track_forward_start(tracking_run *tr) {
     int step;
     /* Prime the buffer with first frames */
     for (step = tr->seq_par->first; 
          step < tr->seq_par->first + TR_BUFSPACE - 1; 
          step++) 
     {
-        fb_read_frame_at_end(tr->fb, step, 0);
+        if (!fb_load_frame_at_end(tr->fb, step, 0)) return 0;
         fb_next(tr->fb);
     }
     fb_prev(tr->fb);
+    return 1;
 }
 
 /* reset_foundpix_array() sets default values for foundpix objects in an array.
@@ -684,14 +689,31 @@ int assess_new_position(vec3d pos, vec2d targ_pos[],
  * vec3d pos - position of inserted particle in the global coordinates.
  * int cand_inds[][MAX_CANDS] - indices of candidate targets for association
  *    with this particle.
+ *
+ * Returns:
+ * the index of the new particle in the frame, or -1 if there is no memory for
+ * it. The frame's buffers may be reallocated to make room, so pointers into
+ * this frame must be fetched again after the call.
  */
-void add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]) {
-    int num_parts, cam, _ix;
+int add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]) {
+    int num_parts, cam, _ix, new_size;
     P *ref_path_inf;
     corres *ref_corres;
     target **ref_targets;
     
-    num_parts = frm->num_parts;
+    /* A frame without particles is read as having -1 of them. */
+    num_parts = (frm->num_parts < 0) ? 0 : frm->num_parts;
+    
+    if (num_parts >= frm->max_targets) {
+        /* Grow by half, so that adding many particles stays cheap. If there
+           is no room for that, settle for what is needed right now. */
+        if (num_parts == INT_MAX) return -1;
+        new_size = (num_parts < INT_MAX/2) ? 
+            num_parts + num_parts/2 + 1 : num_parts + 1;
+        if (!frame_ensure_capacity(frm, new_size) && 
+            !frame_ensure_capacity(frm, num_parts + 1)) return -1;
+    }
+    
     ref_path_inf = &(frm->path_info[num_parts]);
     vec_copy(ref_path_inf->x, pos);
     reset_links(ref_path_inf);
@@ -709,7 +731,8 @@ void add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]) {
             ref_corres->nr = num_parts;
         }
     }
-    frm->num_parts++;
+    frm->num_parts = num_parts + 1;
+    return num_parts;
 }
 
 /* trackcorr_c_loop is the main tracking subroutine that scans the 3D particle position
@@ -731,9 +754,10 @@ void add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]) {
  * is already preset by 4 frames buf[0] to buf[3] and we track particles in buf[1], i.e. one "previous"
  * one present and two future frames.
  * 
- * Returns: function does not return an argument, the tracks are updated within the run_info dataset
+ * Returns: 1 on success, 0 if memory ran out. The tracks are updated within the run_info dataset.
+ * If memory ran out while tracking, nothing is written for this step.
  */
-void trackcorr_c_loop (tracking_run *run_info, int step) {
+int trackcorr_c_loop (tracking_run *run_info, int step) {
     /* sequence loop */
     int j, h, mm, kk, in_volume = 0;
     int philf[4][MAX_CANDS];
@@ -906,7 +930,11 @@ void trackcorr_c_loop (tracking_run *run_info, int step) {
                         register_link_candidate(curr_path_inf, rr, w[mm].ftnr);
 
                         if (tpar->add) {
-                            add_particle(fb->buf[3], X[4], philf);
+                            if (add_particle(fb->buf[3], X[4], philf) < 0) {
+                                free(wn);
+                                free(w);
+                                return 0;
+                            }
                             num_added++;
                         }
                     }
@@ -971,9 +999,12 @@ void trackcorr_c_loop (tracking_run *run_info, int step) {
                             dl = (vec_diff_norm(X[1], X[3]) +
                                   vec_diff_norm(X[0], X[1]) )/2;
                             rr = (dl/run_info->lmax + acc/tpar->dacc + angle/tpar->dangle)/(quali);
-                            register_link_candidate(curr_path_inf, rr, fb->buf[2]->num_parts);
-
-                            add_particle(fb->buf[2], X[3], philf);
+                            _ix = add_particle(fb->buf[2], X[3], philf);
+                            if (_ix < 0) {
+                                free(w);
+                                return 0;
+                            }
+                            register_link_candidate(curr_path_inf, rr, _ix);
                             num_added++;
                         }
                     }
@@ -1038,8 +1069,9 @@ void trackcorr_c_loop (tracking_run *run_info, int step) {
     fb_next(fb);
     fb_write_frame_from_start(fb, step);
     if(step < run_info->seq_par->last - 2) {
-        fb_read_frame_at_end(fb, step + 3, 0);
+        if (!fb_load_frame_at_end(fb, step + 3, 0)) return 0;
     }
+    return 1;
 } /* end of sequence loop */
 
 void trackcorr_c_finish(tracking_run *run_info, int step)
@@ -1057,10 +1089,12 @@ void trackcorr_c_finish(tracking_run *run_info, int step)
     fb_write_frame_from_start(run_info->fb, step);
 }
 
-/*     track backwards */
+/*     track backwards 
+   Returns: average number of links per step, or -1 if memory ran out. 
+*/
 double trackback_c (tracking_run *run_info)
 {
-    int i, j, h, in_volume = 0;
+    int i, j, h, _ix, in_volume = 0;
     int step;
     int philf[4][MAX_CANDS];
     int count1 = 0, count2 = 0, num_added = 0;
@@ -1093,7 +1127,7 @@ double trackback_c (tracking_run *run_info)
 
     /* Prime the buffer with first frames */
     for (step = seq_par->last; step > seq_par->last - 4; step--) {
-        fb_read_frame_at_end(fb, step, 1);
+        if (!fb_load_frame_at_end(fb, step, 1)) return -1;
         fb_next(fb);
     }
     fb_prev(fb);
@@ -1184,9 +1218,9 @@ double trackback_c (tracking_run *run_info)
                                 dl = (vec_diff_norm(X[1], X[3]) +
                                       vec_diff_norm(X[0], X[1]) )/2;
                                 rr = (dl/run_info->lmax+acc/tpar->dacc + angle/tpar->dangle)/(quali);
-                                register_link_candidate(curr_path_inf, rr, fb->buf[2]->num_parts);
-
-                                add_particle(fb->buf[2], X[3], philf);
+                                _ix = add_particle(fb->buf[2], X[3], philf);
+                                if (_ix < 0) return -1;
+                                register_link_candidate(curr_path_inf, rr, _ix);
                             }
                         }
                         in_volume = 0;
@@ -1258,7 +1292,8 @@ double trackback_c (tracking_run *run_info)
 
         fb_next(fb);
         fb_write_frame_from_start(fb, step);
-        if(step > seq_par->first + 2) { fb_read_frame_at_end(fb, step - 3, 1); }
+        if (step > seq_par->first + 2 && 
+            !fb_load_frame_at_end(fb, step - 3, 1)) return -1;
     }     /* end of sequence loop */
 
     /* average of all steps */

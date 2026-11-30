@@ -139,6 +139,7 @@ typedef struct framebuf_base {
 // Actual implementations are below each child class.
 void fb_free(framebuf_base *self);
 int fb_read_frame_at_end(framebuf_base *self, int frame_num, int read_links);
+int fb_load_frame_at_end(framebuf_base *self, int frame_num, int read_links);
 int fb_write_frame_from_start(framebuf_base *self, int frame_num);
 
 // Non-virtual methods of the base class.

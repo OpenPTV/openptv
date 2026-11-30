@@ -43,7 +43,8 @@ failure) if (!fp) return;
 #include <math.h>
 
 
-void track3d_loop(tracking_run *run_info, int step) {
+/* Returns 1 on success, 0 if the next frame did not fit in memory. */
+int track3d_loop(tracking_run *run_info, int step) {
     // Shortcuts into the tracking_run struct
     framebuf_base *fb = run_info->fb;
     track_par *tpar = run_info->tpar;
@@ -183,8 +184,9 @@ void track3d_loop(tracking_run *run_info, int step) {
     fb_next(fb);
     fb_write_frame_from_start(fb, step);
     if (step < run_info->seq_par->last - 2) {
-        fb_read_frame_at_end(fb, step + 3, 0);
+        if (!fb_load_frame_at_end(fb, step + 3, 0)) return 0;
     }
+    return 1;
 }
 
 // Returns the number of candidates found within a 3D box centered at pos

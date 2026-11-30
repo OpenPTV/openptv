@@ -13,6 +13,7 @@ import yaml
 import shutil
 import os
 from optv.tracker import Tracker
+from optv.memory import set_memory_limit
 from optv.calibration import Calibration
 from optv.parameters import ControlParams, VolumeParams, TrackingParams, \
     SequenceParams
@@ -116,6 +117,56 @@ class TestTracker(unittest.TestCase):
         self.tracker.full_backward()
         # if it passes without error, we assume it's ok. The actual test is in
         # the C code.
+
+    def _enlarge_frame(self, frame, count=25000):
+        """Rewrites a frame's particles file with many far-away particles."""
+        with open("testing_fodder/track/res/particles.%d" % frame, "w") as f:
+            f.write("%d\n" % count)
+            for i in range(count):
+                f.write("%d %.1f 0.0 0.0 -1 -1 -1 -1\n" % (i + 1, 5000. + 100*i))
+
+    def test_memory_error(self):
+        """Every way of running the tracker reports running out of memory."""
+        shutil.copytree(
+            "testing_fodder/track/res_orig/", "testing_fodder/track/res/")
+        self.tracker.full_forward() # make linkage files for going backward
+        
+        t = self.tracker
+        # Frame 10001 is read at start, 10004 at the end of the first step.
+        for frame, run in [
+                (10001, t.restart), (10001, t.full_forward), 
+                (10001, t.full_forward_3d), (10004, t.full_forward), 
+                (10004, t.full_forward_3d), (10004, t.full_backward)]:
+            shutil.copy("testing_fodder/track/res/particles.%d" % frame, "keep.tmp")
+            self._enlarge_frame(frame)
+            set_memory_limit(1000)
+            try:
+                with self.assertRaises(MemoryError) as ctx:
+                    run()
+                self.assertIn("memory budget", str(ctx.exception))
+            finally:
+                set_memory_limit(None)
+                shutil.move("keep.tmp", "testing_fodder/track/res/particles.%d" % frame)
+
+    def test_memory_error_stepwise(self):
+        """After failing, stepping is refused until restarted."""
+        shutil.copytree(
+            "testing_fodder/track/res_orig/", "testing_fodder/track/res/")
+        self._enlarge_frame(10004)
+        for step in (self.tracker.step_forward, self.tracker.step_forward_3d):
+            self.tracker = Tracker(self.cpar, self.vpar, self.tpar, self.spar, 
+                self.cals, framebuf_naming)
+            step = getattr(self.tracker, step.__name__)
+            self.tracker.restart()
+            set_memory_limit(1000)
+            try:
+                self.assertRaises(MemoryError, step)
+            finally:
+                set_memory_limit(None)
+            self.assertRaises(RuntimeError, step)
+            self.assertRaises(RuntimeError, self.tracker.finalize)
+            self.tracker.restart()
+            self.assertTrue(step())
 
     def test_tracker_string_handling(self):
         """Test that Tracker handles both strings and bytes correctly"""

@@ -48,8 +48,10 @@ void copy_foundpix_array(foundpix *dest, foundpix *src, int arr_len, \
     int num_cams);
 void point_to_pixel (vec2d v1, vec3d point, Calibration *cal, control_par *cpar);
 
-void track_forward_start(tracking_run *tr);
-void trackcorr_c_loop (tracking_run *run_info, int step);
+/* These return 0 (trackback_c: a negative number) if memory ran out, see
+   optv_last_error(). The run must then be restarted to be used again. */
+int track_forward_start(tracking_run *tr);
+int trackcorr_c_loop (tracking_run *run_info, int step);
 void trackcorr_c_finish(tracking_run *run_info, int step);
 double trackback_c(tracking_run *run_info);
 
@@ -62,6 +64,6 @@ double trackback_c(tracking_run *run_info);
  * int cand_inds[][MAX_CANDS] - indices of candidate targets for association
  *    with this particle.
  */
-void add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]);
+int add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]);
 
 #endif

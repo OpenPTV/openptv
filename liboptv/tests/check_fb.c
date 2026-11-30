@@ -315,6 +315,65 @@ START_TEST(test_read_frame_beyond_initial_capacity)
 }
 END_TEST
 
+START_TEST(test_read_frame_more_records_than_header)
+{
+    /* Path data is read to the end of file, whatever its header says, so
+       capacity must come from the records. */
+    frame frm;
+    char *target_files[] = {"testing_fodder/few_cam1_", "testing_fodder/few_cam2_"};
+    FILE *f;
+    int i, records = 50;
+    char name[100];
+
+    f = fopen("testing_fodder/few_corres.9", "w");
+    fprintf(f, "2\n");
+    for (i = 0; i < records; i++)
+        fprintf(f, "%d 1.0 2.0 3.0 -1 -1 -1 -1\n", i + 1);
+    fclose(f);
+    for (i = 0; i < 2; i++) {
+        sprintf(name, "%s0009_targets", target_files[i]);
+        f = fopen(name, "w"); fprintf(f, "0\n"); fclose(f);
+    }
+    
+    frame_init(&frm, 2, 1);
+    fail_unless(read_frame(&frm, "testing_fodder/few_corres", NULL, NULL,
+        target_files, 9));
+    fail_unless(frm.num_parts == records);
+    fail_unless(frm.max_targets >= records);
+    free_frame(&frm);
+
+    remove("testing_fodder/few_corres.9");
+    for (i = 0; i < 2; i++) {
+        sprintf(name, "%s0009_targets", target_files[i]);
+        remove(name);
+    }
+}
+END_TEST
+
+START_TEST(test_link_candidates_bounded)
+{
+    /* More candidates than POSI: no overflow, and the best are kept. */
+    P *path = (P *) calloc(1, sizeof(P));
+    int i, total = POSI + 200, best = 0;
+    
+    /* Fitness improves (decreases) with i, so the last ones are best. */
+    for (i = 0; i < total; i++)
+        register_link_candidate(path, (fitness_t) (total - i), i);
+    
+    fail_unless(path->inlist == POSI);
+    for (i = 1; i < POSI; i++)
+        if (path->decis[i] < path->decis[best]) best = i;
+    fail_unless(path->linkdecis[best] == total - 1);
+    for (i = 0; i < POSI; i++)
+        fail_unless(path->linkdecis[i] >= total - POSI);
+    
+    /* A worse candidate does not displace a kept one. */
+    register_link_candidate(path, (fitness_t) 1e6, 77777);
+    for (i = 0; i < POSI; i++) fail_unless(path->linkdecis[i] != 77777);
+    free(path);
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("Frame Buffer");
 
@@ -345,6 +404,8 @@ Suite* fb_suite(void) {
     TCase *tc_trwf = tcase_create ("Write/read frame");
     tcase_add_test(tc_trwf, test_read_write_frame);
     tcase_add_test(tc_trwf, test_read_frame_beyond_initial_capacity);
+    tcase_add_test(tc_trwf, test_read_frame_more_records_than_header);
+    tcase_add_test(tc_trwf, test_link_candidates_bounded);
     suite_add_tcase (s, tc_trwf);
 
     return s;
