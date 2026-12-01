@@ -8,7 +8,7 @@ np.import_array()  # Important! Initialize NumPy C-API
 
 from cpython.ref cimport PyObject, Py_INCREF
 from libc.stdlib cimport malloc, free
-from libc.string cimport strncpy
+from libc.string cimport memcpy
 
 # Declare the NumPy C-API function we need
 cdef extern from "numpy/arrayobject.h":
@@ -44,6 +44,18 @@ cdef wrap_1d_c_arr_as_ndarray(object base_obj, int arr_size, int num_type, const
         ndarr = ndarr.copy()
     
     return ndarr
+
+def _check_camera(int cam, int num_cams):
+    if cam < 0 or cam >= num_cams:
+        raise IndexError("There is no camera %d of %d." % (cam, num_cams))
+
+cdef int _set_name(char *dest, str name) except -1:
+    cdef bytes encoded = name.encode('utf-8')
+    if len(encoded) >= SEQ_FNAME_MAX_LEN:
+        raise ValueError("The name is too long, %d bytes of at most %d."
+            % (len(encoded), SEQ_FNAME_MAX_LEN - 1))
+    memcpy(dest, <char *>encoded, len(encoded) + 1)
+    return 0
 
 cdef class MultimediaParams:   
     def __init__(self, n1=1.0, n2=None, n3=1.0, d=None):
@@ -96,6 +108,8 @@ cdef class MultimediaParams:
     def set_layers(self, refr_index, thickness):
         if len(refr_index) != len(thickness):
             raise ValueError("Lengths of refractive index and thickness must be equal.")
+        elif len(refr_index) > 3:
+            raise ValueError("There can be at most 3 layers.")
         else:
             for i in range(len(refr_index)):
                 self._mm_np[0].n2[i] = refr_index[i]
@@ -207,8 +221,11 @@ cdef class TrackingParams:
         self._filename_bytes = filename.encode('utf-8')
         # Cast away const
         cdef char* c_filename = <char*><char*>self._filename_bytes
+        cdef track_par *new_par = read_track_par(c_filename)
+        if new_par == NULL:
+            raise IOError("Failed to read tracking parameters from " + filename)
         free(self._track_par)
-        self._track_par = read_track_par(c_filename)
+        self._track_par = new_par
         
         # Ensure the file is properly closed after reading
         if hasattr(self, '_file') and self._file is not None:
@@ -375,14 +392,17 @@ cdef class SequenceParams:
         self._filename_bytes = filename.encode('utf-8')
         cdef char* c_filename = <char*><char*>self._filename_bytes
         
+        cdef sequence_par *new_par = read_sequence_par(c_filename, num_cams)
+        if new_par == NULL:
+            raise IOError("Failed to read sequence parameters from " + filename)
         if self._sequence_par != NULL:
             free_sequence_par(self._sequence_par)
-        
-        self._sequence_par = read_sequence_par(c_filename, num_cams)
+        self._sequence_par = new_par
         
     # Get image base name of camera #cam
     def get_img_base_name(self, cam):
         """Get image base name of camera #cam"""
+        _check_camera(cam, self._sequence_par[0].num_cams)
         cdef char * c_str = self._sequence_par[0].img_base_name[cam]
         if c_str is NULL:
             return None
@@ -390,9 +410,8 @@ cdef class SequenceParams:
     
     # Set image base name for camera #cam
     def set_img_base_name(self, cam, str new_img_name):
-        py_byte_string = new_img_name.encode('UTF-8')
-        cdef char * c_string = py_byte_string
-        strncpy(self._sequence_par[0].img_base_name[cam], c_string, len(new_img_name) + 1)
+        _check_camera(cam, self._sequence_par[0].num_cams)
+        _set_name(self._sequence_par[0].img_base_name[cam], new_img_name)
     
     # Checks for equality between this and other SequenceParams objects
     # Gives the ability to use "==" and "!=" operators on two SequenceParams objects
@@ -472,14 +491,20 @@ cdef class VolumeParams:
             self._volume_par[0].Zmax_lay, copy)
     
     def set_X_lay(self, X_lay):
+        if len(X_lay) != 2:
+            raise ValueError("X_lay has 2 values.")
         for i in range(len(X_lay)):
             self._volume_par[0].X_lay[i] = X_lay[i]
             
     def set_Zmin_lay(self, Zmin_lay):
+        if len(Zmin_lay) != 2:
+            raise ValueError("Zmin_lay has 2 values.")
         for i in range(len(Zmin_lay)):
             self._volume_par[0].Zmin_lay[i] = Zmin_lay[i]
             
     def set_Zmax_lay(self, Zmax_lay):
+        if len(Zmax_lay) != 2:
+            raise ValueError("Zmax_lay has 2 values.")
         for i in range(len(Zmax_lay)):
             self._volume_par[0].Zmax_lay[i] = Zmax_lay[i]
             
@@ -529,14 +554,11 @@ cdef class VolumeParams:
         self._filename_bytes = filename.encode('utf-8')
         cdef char* c_filename = <char*><char*>self._filename_bytes
         
-        # Free existing volume_par if it exists
-        if self._volume_par != NULL:
-            free(self._volume_par)
-            
-        # Read new parameters
-        self._volume_par = read_volume_par(c_filename)
-        if self._volume_par == NULL:
+        cdef volume_par *new_par = read_volume_par(c_filename)
+        if new_par == NULL:
             raise IOError("Failed to read volume parameters from " + filename)
+        free(self._volume_par)
+        self._volume_par = new_par
     
     # Checks for equality between self and other VolumeParams objects
     # Gives the ability to use "==" and "!=" operators on two VolumeParams objects
@@ -692,17 +714,22 @@ cdef class ControlParams:
         self._filename_bytes = filename.encode('utf-8')
         cdef char* c_filename = <char*><char*>self._filename_bytes
         
+        cdef control_par *new_par = read_control_par(c_filename)
+        if new_par == NULL:
+            raise IOError("Failed to read control parameters from " + filename)
+        
         if self._control_par != NULL:
             self._control_par[0].mm = NULL  # Prevent double free
             free_control_par(self._control_par)
         
         self._multimedia_params._mm_np = NULL
-        self._control_par = read_control_par(c_filename)
+        self._control_par = new_par
         self._multimedia_params.set_mm_np(self._control_par[0].mm)
         
     # Get image base name of camera #cam
     def get_img_base_name(self, cam):
         """Get image base name of camera #cam"""
+        _check_camera(cam, self._control_par[0].num_cams)
         cdef char * c_str = self._control_par[0].img_base_name[cam]
         if c_str is NULL:
             return None
@@ -710,13 +737,13 @@ cdef class ControlParams:
     
     # Set image base name for camera #cam
     def set_img_base_name(self, cam, str new_img_name):
-        py_byte_string = new_img_name.encode('UTF-8')
-        cdef char * c_string = py_byte_string
-        strncpy(self._control_par[0].img_base_name[cam], c_string, len(new_img_name) + 1)
+        _check_camera(cam, self._control_par[0].num_cams)
+        _set_name(self._control_par[0].img_base_name[cam], new_img_name)
     
     # Get calibration image base name of camera #cam
     def get_cal_img_base_name(self, cam):
         """Get calibration image base name of camera #cam"""
+        _check_camera(cam, self._control_par[0].num_cams)
         cdef char * c_str = self._control_par[0].cal_img_base_name[cam]
         if c_str is NULL:
             return None
@@ -724,9 +751,8 @@ cdef class ControlParams:
     
     # Set calibration image base name for camera #cam
     def set_cal_img_base_name(self, cam, str new_img_name):
-        py_byte_string = new_img_name.encode('UTF-8')
-        cdef char * c_string = py_byte_string
-        strncpy(self._control_par[0].cal_img_base_name[cam], c_string, len(new_img_name) + 1)
+        _check_camera(cam, self._control_par[0].num_cams)
+        _set_name(self._control_par[0].cal_img_base_name[cam], new_img_name)
     
     def get_multimedia_params(self):
         return self._multimedia_params
@@ -802,6 +828,8 @@ cdef class TargetParams:
         copy - if True, return a copy of the underlying array. This way the 
             original is safe.
         """
+        if not 0 <= num_cams <= 4:
+            raise ValueError("There are 4 grey-level thresholds.")
         return wrap_1d_c_arr_as_ndarray(self, num_cams, NPY_INT, 
             self._targ_par.gvthres, (1 if copy else 0))
         

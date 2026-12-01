@@ -30,9 +30,6 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
     """
     Detects targets (contiguous bright blobs) in an image.
     
-    Limited to ~20,000 targets per image for now. This limitation comes from
-    the structure of underlying C code.
-    
     Arguments:
     np.ndarray img - a numpy array holding the 8-bit gray image.
     TargetParams tpar - target recognition parameters s.a. size bounds etc.
@@ -67,8 +64,14 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
     else:
         ymin, ymax = subrange_y
     
-    if img.shape[0] != ymax or img.shape[1] != xmax:
+    if not 0 <= cam < 4:
+        raise ValueError("Target recognition is for cameras 0 to 3.")
+    if (img.shape[0] != cparam._control_par[0].imy or 
+        img.shape[1] != cparam._control_par[0].imx):
         raise ValueError("dimensions are not correct")
+    if (xmin < 0 or xmax > img.shape[1] or ymin < 0 or ymax > img.shape[0]):
+        raise ValueError("The subrange is not in the image.")
+    img = np.ascontiguousarray(img)
 
     assert img.dtype == DTYPE
 
@@ -83,7 +86,7 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
         raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
     
     # Fit the memory size snugly and generate the Python return value.
-    ret = <target *>realloc(targs, num_targs * sizeof(target))
+    ret = <target *>realloc(targs, max(num_targs, 1) * sizeof(target))
     if ret == NULL:
         free(targs)
         raise MemoryError("Failed to reallocate target array.")

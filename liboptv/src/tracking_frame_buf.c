@@ -87,7 +87,7 @@ int read_targets(target buffer[], char* file_base, int frame_num) {
         goto handle_error;
     }
 
-    if (fscanf(FILEIN, "%d\n", &num_targets) == 0) {
+    if (fscanf(FILEIN, "%d\n", &num_targets) != 1 || num_targets < 0) {
         printf("Bad format for file: %s\n", filein);
         goto handle_error;
     }
@@ -98,7 +98,7 @@ int read_targets(target buffer[], char* file_base, int frame_num) {
 		  &(buffer[tix].nx),   &(buffer[tix].ny),
 		  &(buffer[tix].sumg), &(buffer[tix].tnr) );
       
-      if (scanf_ok == 0) {
+      if (scanf_ok != 8) {
         printf("Bad format for file: %s\n", filein);
         goto handle_error;
       }
@@ -135,9 +135,14 @@ int write_targets(target buffer[], int num_targets, char* file_base, \
     char fileout[STR_MAX_LEN + 1];
     
     if (frame_num == 0){
-        sprintf(fileout, "%s%s", file_base, "_targets");
+        tix = snprintf(fileout, sizeof(fileout), "%s%s", file_base, "_targets");
     } else {
-        sprintf(fileout, "%s%04d%s", file_base, frame_num, "_targets");
+        tix = snprintf(fileout, sizeof(fileout), "%s%04d%s", file_base, 
+            frame_num, "_targets");
+    }
+    if (tix < 0 || tix >= (int) sizeof(fileout)) {
+        printf("File name too long: %s\n", file_base);
+        return 0;
     }
 
     FILEOUT = fopen(fileout, "w");
@@ -247,6 +252,18 @@ void reset_links(P *self) {
     self->prio = PRIO_DEFAULT;
 }
 
+/* numbered_name() makes the name of a frame's file, e.g. rt_is.10001 
+ * 
+ * Returns:
+ * 1 on success, 0 if the name is too long.
+ */
+static int numbered_name(char out[STR_MAX_LEN + 1], char *base, int frame_num) {
+    int len = snprintf(out, STR_MAX_LEN + 1, "%s.%d", base, frame_num);
+    if (len >= 0 && len <= STR_MAX_LEN) return 1;
+    printf("File name too long: %s\n", base);
+    return 0;
+}
+
 /* Reads rt_is files. these files contain both the path info and the 
  * information on correspondence between targets on the different images.
  * Sets fields not in file to default values.
@@ -270,7 +287,7 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
     int frame_num)
 {
     FILE *filein, *linkagein = NULL, *prioin = NULL;
-    char fname[STR_MAX_LEN];
+    char fname[STR_MAX_LEN + 1];
     int read_res = 0, targets = -1, alt_link = 0;
     double discard; /* For position values that are to be read again from a 
                        differnt file. */
@@ -279,7 +296,7 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
     a record of path and correspondence info. We don't need the nuber of points
     because we read to EOF anyway. */
     
-    sprintf(fname, "%s.%d", corres_file_base, frame_num);
+    if (!numbered_name(fname, corres_file_base, frame_num)) goto finalize;
     filein = fopen (fname, "r");
     if (!filein) {
         /* Keeping the printf until we have proper logging. */
@@ -291,7 +308,7 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
     if (!read_res) goto finalize;
     
     if (linkage_file_base != NULL) {
-        sprintf(fname, "%s.%d", linkage_file_base, frame_num);
+        if (!numbered_name(fname, linkage_file_base, frame_num)) goto finalize;
         linkagein = fopen (fname, "r");
         
         if (!linkagein) {
@@ -305,7 +322,7 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
     }
     
     if (prio_file_base != NULL) {
-        sprintf(fname, "%s.%d", prio_file_base, frame_num);
+        if (!numbered_name(fname, prio_file_base, frame_num)) goto finalize;
         prioin = fopen (fname, "r");
         
         if (!prioin) {
@@ -321,7 +338,7 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
     targets = 0;
     do {
         if (linkagein != NULL) {
-            read_res = fscanf(linkagein, "%4d %4d %lf %lf %lf\n",
+            read_res = fscanf(linkagein, "%d %d %lf %lf %lf\n",
 	            &(path_buf->prev), &(path_buf->next), &discard, &discard, &discard);
             if (!read_res) {
                 printf("Error with linkage file format in: %s.%d\n",
@@ -336,7 +353,7 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
         }
         
         if (prioin != NULL) {
-            read_res = fscanf( prioin, "%4d %4d %lf %lf %lf %d\n",
+            read_res = fscanf( prioin, "%d %d %lf %lf %lf %d\n",
                 &read_res, &read_res, &discard, &discard, &discard,
                 &(path_buf->prio) );
             if (!read_res) {
@@ -412,14 +429,18 @@ int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
     char prio_fname[STR_MAX_LEN + 1];
     int	pix, success = 0;
 
-    sprintf(corres_fname, "%s.%d", corres_file_base, frame_num);
+    /* All names first, so that nothing is written if one is wrong. */
+    if (!numbered_name(corres_fname, corres_file_base, frame_num) ||
+        !numbered_name(linkage_fname, linkage_file_base, frame_num) ||
+        (prio_file_base != NULL && 
+            !numbered_name(prio_fname, prio_file_base, frame_num))) return 0;
+    
     corres_file = fopen (corres_fname, "w");
     if (corres_file == NULL) {
         printf("Can't open file %s for writing\n", corres_fname);
         goto finalize;
     }
     
-    sprintf(linkage_fname, "%s.%d", linkage_file_base, frame_num);
     linkage_file = fopen (linkage_fname, "w");
     if (linkage_file == NULL) {
         printf("Can't open file %s for writing\n", linkage_fname);
@@ -430,7 +451,6 @@ int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
     fprintf(linkage_file, "%d\n", num_parts);
     
     if (prio_file_base != NULL) {
-        sprintf(prio_fname, "%s.%d", prio_file_base, frame_num);
         prio_file = fopen (prio_fname, "w");
         if (prio_file == NULL) {
             printf("Can't open file %s for writing\n", prio_fname);
@@ -472,8 +492,20 @@ finalize:
  * int max_targets - number of elements to allocate for the different buffers
  *     held by a frame.
  */
-void frame_init(frame *new_frame, int num_cams, int max_targets) {
-    int cam;
+int frame_init(frame *new_frame, int num_cams, int max_targets) {
+    int cam, ok;
+    
+    memset(new_frame, 0, sizeof(frame));
+    if (num_cams < 1 || num_cams > 4 || max_targets < 0) {
+        optv_set_error("A frame can have 1 to 4 cameras and not %d.", num_cams);
+        return 0;
+    }
+    if (max_targets == 0) max_targets = 1;
+    if (!optv_mem_check((size_t) max_targets * 
+            (num_cams * sizeof(target) + sizeof(P) + sizeof(corres)),
+            "the frame buffers", "Reduce the number of targets per image, or "
+            "the number of frames kept in the tracking buffer."))
+        return 0;
     
     new_frame->path_info = (P *) calloc(max_targets, sizeof(P));
     new_frame->correspond = (corres *) calloc(max_targets, sizeof(corres));
@@ -481,15 +513,24 @@ void frame_init(frame *new_frame, int num_cams, int max_targets) {
     new_frame->targets = (target**) calloc(num_cams, sizeof(target*));
     new_frame->num_targets = (int *) calloc(num_cams, sizeof(int));
     
-    for (cam = 0; cam < num_cams; cam++) {
+    ok = (new_frame->path_info != NULL && new_frame->correspond != NULL &&
+        new_frame->targets != NULL && new_frame->num_targets != NULL);
+    for (cam = 0; cam < num_cams && ok; cam++) {
+        new_frame->num_cams = cam + 1;
         new_frame->targets[cam] = \
             (target *) calloc(max_targets, sizeof(target));
-        new_frame->num_targets[cam] = 0;
+        ok = (new_frame->targets[cam] != NULL);
+    }
+    if (!ok) {
+        free_frame(new_frame);
+        optv_set_error("Out of memory allocating frame buffers for %d targets. "
+            "Reduce the number of targets per image.", max_targets);
+        return 0;
     }
     
-    new_frame->num_cams = num_cams;
     new_frame->max_targets = max_targets;
     new_frame->num_parts = 0;
+    return 1;
 }
 
 /* frame_ensure_capacity() grows the per-frame buffers (targets of each
@@ -591,6 +632,33 @@ static int count_path_records(char *corres_file_base, int frame_num) {
     return (int) (words / 8) + 1;
 }
 
+/* drop_dangling_numbers() makes sure that the particle numbers (tnr) of the
+ * targets, which the tracker uses as array indices, are of particles that 
+ * exist. Others are replaced by the value for "none", and reported by a 
+ * warning. They come e.g. from particles deleted from the correspondences file
+ * only.
+ */
+static void drop_dangling_numbers(frame *self, int frame_num) {
+    int cam, i, *num, dropped = 0;
+    
+    for (cam = 0; cam < self->num_cams; cam++) {
+        for (i = 0; i < self->num_targets[cam]; i++) {
+            num = &(self->targets[cam][i].tnr);
+            if (*num < 0 || *num >= self->num_parts) {
+                if (*num != CORRES_NONE) dropped++;
+                *num = CORRES_NONE;
+            }
+        }
+            }
+    
+    if (dropped > 0) {
+        optv_set_warning("Frame %d: %d targets refer to particles that don't "
+            "exist, and are taken as unmatched. The targets files and the "
+            "correspondences file don't match.", frame_num, dropped);
+        printf("%s\n", optv_last_warning());
+    }
+}
+
 /* read_frame() reads all of the frame associated data: correspondences,
  * targets, and whatever else is needed. Mark files to be ignored by passing 
  * NULL as name (only the path-info and prio files).
@@ -638,6 +706,7 @@ int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
         if (self->num_targets[cam] == -1) return 0;
     }
     
+    drop_dangling_numbers(self, frame_num);
     return 1;
 }
 
@@ -708,20 +777,47 @@ int fb_write_frame_from_start(framebuf_base *self, int frame_num) {
     return self->_vptr->write_frame_from_start(self, frame_num);
 }
 
-void fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_targets) {
+int fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_targets) {
     frame *alloc_frame;
+    int ok = 1;
 
     new_buf->buf_len = buf_len;
     new_buf->num_cams = num_cams;
 
     new_buf->_ring_vec = (frame **) calloc(buf_len*2, sizeof(frame *));
+    new_buf->_vptr = (fb_vtable*) malloc(sizeof(fb_vtable));
+    if (new_buf->_ring_vec == NULL || new_buf->_vptr == NULL) {
+        free(new_buf->_ring_vec);
+        free(new_buf->_vptr);
+        new_buf->_ring_vec = NULL;
+        new_buf->_vptr = NULL;
+        optv_set_error("Out of memory allocating the frame buffers.");
+        return 0;
+    }
     new_buf->buf = new_buf->_ring_vec + buf_len;
     
     while (new_buf->buf != new_buf->_ring_vec) {
         new_buf->buf--;
         
         alloc_frame = (frame *) malloc(sizeof(frame));
-        frame_init(alloc_frame, num_cams, max_targets);
+        if (alloc_frame == NULL) 
+            optv_set_error("Out of memory allocating the frame buffers.");
+        ok = (alloc_frame != NULL && 
+            frame_init(alloc_frame, num_cams, max_targets));
+        if (!ok) {
+            free(alloc_frame);
+            for (new_buf->buf++; new_buf->buf < new_buf->_ring_vec + buf_len; 
+                new_buf->buf++)
+            {
+                free_frame(*(new_buf->buf));
+                free(*(new_buf->buf));
+            }
+            free(new_buf->_ring_vec);
+            free(new_buf->_vptr);
+            new_buf->_ring_vec = new_buf->buf = NULL;
+            new_buf->_vptr = NULL;
+            return 0;
+        }
         
         /* The second half of _ring_vec points to the same objects as the
            first half. This allows direct indexing like fb->buf[buf_len - 1]
@@ -731,8 +827,7 @@ void fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_tar
     }
     /* Leaves new_buf->buf pointing to the beginning of _ring_vec,
     which is what we want. */
-    
-    new_buf->_vptr = (fb_vtable*) malloc(sizeof(fb_vtable));
+    return 1;
 }
 
 void fb_base_free(framebuf_base *self) {
@@ -768,11 +863,11 @@ void fb_base_free(framebuf_base *self) {
  * a pointer to the new dynamically allocated frame-buffer structure.
  */
 
-void fb_init(framebuf *new_buf, int buf_len, int num_cams, int max_targets,\
+int fb_init(framebuf *new_buf, int buf_len, int num_cams, int max_targets,\
     char *corres_file_base, char *linkage_file_base, char *prio_file_base,
     char **target_file_base)
 {
-    fb_base_init(&new_buf->base, buf_len, num_cams, max_targets);
+    if (!fb_base_init(&new_buf->base, buf_len, num_cams, max_targets)) return 0;
     
     // Subclass-specific parameters:
     new_buf->corres_file_base = corres_file_base;
@@ -784,6 +879,7 @@ void fb_init(framebuf *new_buf, int buf_len, int num_cams, int max_targets,\
     new_buf->base._vptr->free = fb_disk_free;
     new_buf->base._vptr->read_frame_at_end = fb_disk_read_frame_at_end;
     new_buf->base._vptr->write_frame_from_start = fb_disk_write_frame_from_start;
+    return 1;
 }
 
 /* fb_free() frees all memory allocated for the frames and ring vector in a

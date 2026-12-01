@@ -400,6 +400,11 @@ int prepare_image(unsigned char  *img, unsigned char  *img_hp, int dim_lp,
     case 2:
         /* read filter elements from parameter file */
         fp = fopen (filter_file, "r");
+        if (fp == NULL) {
+            printf("Could not open filter file %s\n", filter_file);
+            free(img_lp);
+            return 0;
+        }
         for (i = 0; i < 9; i++) {
             if (fscanf(fp, "%lf", (double *)filt + i) == 0) {
                 fclose(fp);

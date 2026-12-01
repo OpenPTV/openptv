@@ -164,6 +164,11 @@ static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin,
     imx = cpar->imx;
     imy = cpar->imy;
 
+    if (num_cam < 0 || num_cam > 3) {
+        optv_set_error("Target recognition is for cameras 0 to 3 and not %d.",
+            num_cam);
+        return -1;
+    }
     thres = targ_par->gvthres[num_cam];
     disco = targ_par->discont;
     
@@ -403,6 +408,11 @@ static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin,
     imx = cpar->imx;
     imy = cpar->imy;
 
+    if (num_cam < 0 || num_cam > 3) {
+        optv_set_error("Target recognition is for cameras 0 to 3 and not %d.",
+            num_cam);
+        return -1;
+    }
     thres = targ_par->gvthres[num_cam];
     disco = targ_par->discont;
 

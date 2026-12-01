@@ -106,7 +106,7 @@ cdef class MatchedCoords:
             target *targ
         
         self._num_pts = len(targs)
-        self.buf = <coord_2d *> malloc(self._num_pts * sizeof(coord_2d))
+        self.buf = <coord_2d *> malloc(max(self._num_pts, 1) * sizeof(coord_2d))
         if self.buf == NULL:
             raise MemoryError("could not allocate matched-coordinates array.")
         
@@ -199,6 +199,30 @@ def correspondences(list img_pts, list flat_coords, list cals,
     """
     cdef: 
         int num_cams = len(cals)
+        int cam, pt
+        MatchedCoords flat
+
+    # What the C code takes for granted.
+    if not 1 <= num_cams <= 4:
+        raise ValueError("Correspondences can be found for 1 to 4 cameras and "
+            "not %d." % num_cams)
+    if not (len(img_pts) == len(flat_coords) == num_cams 
+        == cparam._control_par.num_cams):
+        raise ValueError("The number of cameras is %d by the targets, %d by the "
+            "flat coordinates, %d by the calibrations and %d by the control "
+            "parameters." % (len(img_pts), len(flat_coords), num_cams, 
+            cparam._control_par.num_cams))
+    for cam in range(num_cams):
+        flat = flat_coords[cam]
+        if flat._num_pts != len(img_pts[cam]):
+            raise ValueError("Camera %d has %d targets but %d flat coordinates."
+                % (cam, len(img_pts[cam]), flat._num_pts))
+        for pt in range(flat._num_pts):
+            if flat.buf[pt].x != COORD_UNUSED and not (
+                0 <= flat.buf[pt].pnr < flat._num_pts):
+                raise ValueError("A flat coordinate of camera %d refers to "
+                    "target %d of %d. Number the targets, or use "
+                    "reset_numbers." % (cam, flat.buf[pt].pnr, flat._num_pts))
 
     # Special case of a single camera, follow the single_cam_correspondence docstring    
     if num_cams == 1:
@@ -216,7 +240,7 @@ def correspondences(list img_pts, list flat_coords, list cals,
         np.ndarray[ndim=3, dtype=np.float64_t] clique_targs
         
         # Return buffers:
-        int *match_counts = <int *> malloc(num_cams * sizeof(int))
+        int *match_counts = <int *> calloc(4, sizeof(int))
         n_tupel *corresp_buf
     
     # Initialize frame partially, without the extra momory used by init_frame.
@@ -275,7 +299,7 @@ def correspondences(list img_pts, list flat_coords, list cals,
         sorted_corresp[clique_type] = clique_ids
     
     # Clean up.
-    num_targs = match_counts[num_cams - 1]
+    num_targs = match_counts[3] # for any number of cameras
     free(frm.targets)
     free(frm.num_targets)
     free(calib)
@@ -316,7 +340,7 @@ def single_cam_correspondence(list img_pts, list flat_coords, list cals):
     """
     cdef: 
         int pt, num_points
-        coord_2d *corrected = <coord_2d *> malloc(sizeof(coord_2d *))
+        coord_2d *corrected
     
     corrected = (<MatchedCoords>flat_coords[0]).buf
 

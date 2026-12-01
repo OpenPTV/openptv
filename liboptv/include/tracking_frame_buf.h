@@ -10,7 +10,7 @@ for all cameras, correspondence information and path links information.
 #include "vec_utils.h"
 
 #define POSI 80
-#define STR_MAX_LEN 255
+#define STR_MAX_LEN 4351  /* SEQ_FNAME_MAX_LEN and room for a suffix */
 
 #define PT_UNUSED -999
 
@@ -75,7 +75,7 @@ typedef struct {
     int *num_targets; /* Pointer to array of 2D particle counts per image. */
 } frame;
 
-void frame_init(frame *new_frame, int num_cams, int max_targets);
+int frame_init(frame *new_frame, int num_cams, int max_targets);
 int frame_ensure_capacity(frame *self, int min_targets);
 void free_frame(frame *self);
 int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
@@ -143,7 +143,7 @@ int fb_load_frame_at_end(framebuf_base *self, int frame_num, int read_links);
 int fb_write_frame_from_start(framebuf_base *self, int frame_num);
 
 // Non-virtual methods of the base class.
-void fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_targets);
+int fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_targets);
 void fb_next(framebuf_base *self);
 void fb_prev(framebuf_base *self);
 
@@ -155,7 +155,7 @@ typedef struct {
     char **target_file_base;
 } framebuf;
 
-void fb_init(framebuf *new_buf, int buf_len, int num_cams, int max_targets,\
+int fb_init(framebuf *new_buf, int buf_len, int num_cams, int max_targets,\
     char *corres_file_base, char* linkage_file_base, char *prio_file_base,
     char **target_file_base);
 

@@ -40,6 +40,7 @@ cdef extern from "optv/tracking_frame_buf.h":
 cdef class Target:
     cdef target* _targ
     cdef int _owns_data
+    cdef object _owner
     cdef void set(Target self, target* targ)
 
 cdef class TargetArray:

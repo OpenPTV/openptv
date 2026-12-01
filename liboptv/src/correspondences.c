@@ -76,7 +76,7 @@ void qs_con (n_tupel *con, int left, int right){
 */
 
 void quicksort_target_y (target *pix, int num) {
-  qs_target_y (pix, 0, num-1);
+  if (num > 0) qs_target_y (pix, 0, num-1);
 }
 
 /* qs_target_y() uses quicksort algorithm to 
@@ -123,7 +123,7 @@ void qs_target_y (target *pix, int left, int right){
    integer num equal to the length of the array pix
 */
 void quicksort_coord2d_x (coord_2d *crd, int num) {
-	qs_coord2d_x (crd, 0, num-1);
+	if (num > 0) qs_coord2d_x (crd, 0, num-1);
 }
 
 void qs_coord2d_x (coord_2d	*crd, int left, int right){
@@ -801,14 +801,15 @@ static int grow_scratch(n_tupel **scratch, int *scratch_size, size_t *reserved)
         parameters.
     
     Output Arguments:
-    int match_counts[] - output buffer, as long as the number of cameras.
+    int match_counts[] - output buffer of 4, for any number of cameras.
         stores the number of matches for each clique size, in descending
         clique size order. The last element stores the total.
     
     Returns:
     n_tupel con - the sorted list of correspondences in descending quality
         order. NULL if memory ran out or exceeded the budget (see
-        optv_mem.h); optv_last_error() then says what to reduce.
+        optv_mem.h); optv_last_error() then says what to reduce. Also NULL if
+        the number of cameras is not 1 to 4 or a pnr is out of range.
 */
 n_tupel *correspondences (frame *frm, coord_2d **corrected, 
   volume_par *vpar, control_par *cpar, Calibration **calib, int match_counts[])
@@ -821,7 +822,22 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   size_t fixed_bytes;
   int nmax = 0; /* largest number of targets in any camera */
   
+  if (cpar->num_cams < 1 || cpar->num_cams > 4) {
+      optv_set_error("Correspondences can be found for 1 to 4 cameras and "
+          "not %d.", cpar->num_cams);
+      return NULL;
+  }
   for (i = 0; i < cpar->num_cams; i++) {
+      for (j = 0; j < frm->num_targets[i]; j++) {
+          if (corrected[i][j].x == PT_UNUSED) continue;
+          if (corrected[i][j].pnr < 0 || 
+              corrected[i][j].pnr >= frm->num_targets[i]) 
+          {
+              optv_set_error("A flat coordinate of camera %d refers to target "
+                  "%d of %d.", i + 1, corrected[i][j].pnr, frm->num_targets[i]);
+              return NULL;
+          }
+      }
       if (frm->num_targets[i] > nmax) nmax = frm->num_targets[i];
   }
   if (nmax < 1) nmax = 1;

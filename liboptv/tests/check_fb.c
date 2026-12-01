@@ -11,6 +11,7 @@
 #include <stdio.h>
 
 #include "tracking_frame_buf.h"
+#include "optv_mem.h"
 
 START_TEST(test_read_targets)
 {
@@ -374,6 +375,91 @@ START_TEST(test_link_candidates_bounded)
 }
 END_TEST
 
+/* Particle numbers of 10000 and more used to be read back 4 digits at a time:
+   12345 became 1234 and 5. */
+START_TEST(test_large_link_numbers)
+{
+    corres c[3] = {{1, {0, 0, 0, 0}}, {2, {0, 0, 0, 0}}, {3, {0, 0, 0, 0}}};
+    static P out[3], in[3];
+    int prev[3] = {9999, 12345, 142000}, next[3] = {9998, 29567, 141999};
+    int i, with_prio;
+    char *prio_base;
+    
+    for (with_prio = 0; with_prio < 2; with_prio++) {
+        prio_base = with_prio ? "testing_fodder/prio_large" : NULL;
+        for (i = 0; i < 3; i++) {
+            out[i].x[0] = i; out[i].x[1] = 10*i; out[i].x[2] = 100*i;
+            out[i].prev = prev[i]; out[i].next = next[i]; out[i].prio = i;
+        }
+        fail_unless(write_path_frame(c, out, 3, "testing_fodder/rt_large", 
+            "testing_fodder/ptv_large", prio_base, 1));
+        fail_unless(read_path_frame(c, in, "testing_fodder/rt_large", 
+            "testing_fodder/ptv_large", prio_base, 1) == 3);
+        
+        for (i = 0; i < 3; i++) {
+            fail_unless(in[i].prev == prev[i], "prev %d read as %d", prev[i], in[i].prev);
+            fail_unless(in[i].next == next[i], "next %d read as %d", next[i], in[i].next);
+            fail_unless(in[i].x[2] == 100*i);
+            if (with_prio) fail_unless(in[i].prio == i);
+        }
+    }
+    remove("testing_fodder/rt_large.1");
+    remove("testing_fodder/ptv_large.1");
+    remove("testing_fodder/prio_large.1");
+}
+END_TEST
+
+/* The tnr of targets is used by the tracker as an array index, so one of a 
+   particle that doesn't exist must not survive reading. */
+START_TEST(test_read_frame_dangling_numbers)
+{
+    frame out, in;
+    char *targ_base[2] = {"testing_fodder/dang_c1.", "testing_fodder/dang_c2."};
+    int cam, i;
+    int tnr[6] = {0, 1, 2, 1000000, -2147483647, -1};
+    int tnr_expected[6] = {0, 1, -1, -1, -1, -1};
+    
+    frame_init(&out, 2, 6);
+    out.num_parts = 2;
+    for (cam = 0; cam < 2; cam++) {
+        out.num_targets[cam] = 6;
+        for (i = 0; i < 6; i++) {
+            out.targets[cam][i].pnr = i;
+            out.targets[cam][i].tnr = tnr[i];
+        }
+    }
+    for (i = 0; i < 2; i++) { out.path_info[i].prev = -1; out.path_info[i].next = -2; }
+    
+    fail_unless(write_frame(&out, "testing_fodder/rt_dang", 
+        "testing_fodder/ptv_dang", NULL, targ_base, 1));
+    frame_init(&in, 2, 6);
+    optv_clear_warning();
+    fail_unless(read_frame(&in, "testing_fodder/rt_dang", NULL, NULL, 
+        targ_base, 1));
+    
+    for (cam = 0; cam < 2; cam++) for (i = 0; i < 6; i++) 
+        fail_unless(in.targets[cam][i].tnr == tnr_expected[i], 
+            "tnr %d read as %d", tnr[i], in.targets[cam][i].tnr);
+    fail_unless(optv_last_warning()[0] != 0);
+    
+    /* A consistent frame is left alone, without a warning. */
+    for (cam = 0; cam < 2; cam++) for (i = 0; i < 6; i++) 
+        out.targets[cam][i].tnr = (i < 2) ? i : -1;
+    fail_unless(write_frame(&out, "testing_fodder/rt_dang", 
+        "testing_fodder/ptv_dang", NULL, targ_base, 1));
+    optv_clear_warning();
+    fail_unless(read_frame(&in, "testing_fodder/rt_dang", NULL, NULL, 
+        targ_base, 1));
+    fail_unless(in.targets[1][1].tnr == 1);
+    fail_unless(optv_last_warning()[0] == 0);
+    
+    free_frame(&in); free_frame(&out);
+    remove("testing_fodder/rt_dang.1"); remove("testing_fodder/ptv_dang.1");
+    remove("testing_fodder/dang_c1.0001_targets");
+    remove("testing_fodder/dang_c2.0001_targets");
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("Frame Buffer");
 
@@ -406,6 +492,8 @@ Suite* fb_suite(void) {
     tcase_add_test(tc_trwf, test_read_frame_beyond_initial_capacity);
     tcase_add_test(tc_trwf, test_read_frame_more_records_than_header);
     tcase_add_test(tc_trwf, test_link_candidates_bounded);
+    tcase_add_test(tc_trwf, test_large_link_numbers);
+    tcase_add_test(tc_trwf, test_read_frame_dangling_numbers);
     suite_add_tcase (s, tc_trwf);
 
     return s;

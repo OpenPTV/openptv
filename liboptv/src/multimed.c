@@ -362,9 +362,9 @@ double get_mmf_from_mmlut (Calibration *cal, vec3d pos){
     nr = cal->mmlut.nr;
     
     /* check whether point is inside camera's object volume */
-    if (ir > nr)
+    if (ir >= nr)
         return (0);
-    if (iz < 0  ||  iz > nz)
+    if (iz < 0  ||  iz >= nz)
         return (0);
   
     /* bilinear interpolation in r/z box */
@@ -379,7 +379,7 @@ double get_mmf_from_mmlut (Calibration *cal, vec3d pos){
     /* 2. check wther point is inside camera's object volume */
     /* important for epipolar line computation */
     for (i = 0; i < 4; i++)
-        if (v4[i] < 0  ||  v4[i] > nr*nz)
+        if (v4[i] < 0  ||  v4[i] >= nr*nz)
             return (0);
     
     /* interpolate */

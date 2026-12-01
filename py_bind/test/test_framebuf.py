@@ -79,6 +79,21 @@ class TestTargets(unittest.TestCase):
         if os.path.exists(filename):
             os.remove(filename)
 
+class TestNewTargets(unittest.TestCase):
+    def test_new_array_is_defined(self):
+        """targets of a new array belong to no particle"""
+        for n in (1, 16, 300, 5000):
+            # Leave junk behind for the allocator to hand out.
+            for _ in range(20):
+                junk = TargetArray(n)
+                for targ in junk:
+                    targ.set_tnr(123456)
+                    targ.set_pnr(123456)
+                del junk
+            fresh = TargetArray(n)
+            self.assertEqual({t.tnr() for t in fresh}, {-1})
+            self.assertEqual({t.pnr() for t in fresh}, {0})
+
 class TestFrame(unittest.TestCase):
     def test_read_frame(self):
         """reading a frame"""

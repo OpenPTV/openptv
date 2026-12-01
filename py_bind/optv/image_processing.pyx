@@ -47,9 +47,13 @@ def preprocess_image(np.ndarray[ndim=2, dtype=np.uint8_t] input_img,
     else:
         filter_file=b""
         
-    for arr in (input_img, output_img):
-        if not arr.flags['C_CONTIGUOUS']:
-            np.ascontiguousarray(arr)
+    if (input_img.shape[0] != control._control_par.imy or
+        input_img.shape[1] != control._control_par.imx):
+        raise ValueError("The image size is not that of the control parameters.")
+    
+    input_img = np.ascontiguousarray(input_img)
+    output_img = np.empty((input_img.shape[0], input_img.shape[1]), 
+        dtype=np.uint8)
     
     if (1 != prepare_image( < unsigned char *> input_img.data,
                             < unsigned char *> output_img.data,

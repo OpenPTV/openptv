@@ -4,9 +4,31 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <locale.h>
 
 
+
+/* read_name() reads a file name or a prefix of one, into a buffer of
+   SEQ_FNAME_MAX_LEN characters.
+   
+   Returns:
+   1 on success, 0 if there is no name or it is too long for the buffer.
+*/
+#define STRINGIFY(x) #x
+#define STRINGIFY_VALUE(x) STRINGIFY(x)
+#define NAME_CHARS 4095
+#if NAME_CHARS != SEQ_FNAME_MAX_LEN - 1
+#error "NAME_CHARS must be SEQ_FNAME_MAX_LEN - 1"
+#endif
+static int read_name(FILE *file, char *name) {
+    int next;
+    
+    if (fscanf(file, "%" STRINGIFY_VALUE(NAME_CHARS) "s", name) != 1) return 0;
+    next = getc(file);
+    if (next != EOF && !isspace(next)) return 0; /* cut in the middle */
+    return 1;
+}
 
 /* read_sequence_par() reads sequence parameters from a config file with the
    following format: each line is a value, first num_cams values are image 
@@ -37,8 +59,7 @@ sequence_par* read_sequence_par(char *filename, int num_cams) {
     ret = new_sequence_par(num_cams);
 
     for (cam = 0; cam < num_cams; cam++) {
-        read_ok = fscanf(par_file, "%s\n", line);
-        if (read_ok == 0) goto handle_error;
+        if (!read_name(par_file, line)) goto handle_error;
         
         strncpy(ret->img_base_name[cam], line, SEQ_FNAME_MAX_LEN);
     }
@@ -78,7 +99,7 @@ sequence_par * new_sequence_par(int num_cams) {
 
     ret->num_cams = num_cams;
     for (cam = 0; cam < num_cams; cam++) {
-        ret->img_base_name[cam] = (char *) malloc(SEQ_FNAME_MAX_LEN);
+        ret->img_base_name[cam] = (char *) calloc(SEQ_FNAME_MAX_LEN, 1);
     }
     return ret;
 }
@@ -156,6 +177,11 @@ parsing to fail */
     setlocale(LC_NUMERIC,"C");
     
     fpp = fopen(filename, "r");
+    if (fpp == NULL) {
+        printf("Could not open file %s\n", filename);
+        free(ret);
+        return NULL;
+    }
     if(fscanf(fpp, "%lf\n", &(ret->dvxmin)) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->dvxmax)) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->dvymin)) == 0) goto handle_error;
@@ -227,6 +253,11 @@ parsing to fail */
     setlocale(LC_NUMERIC,"C");
     
     fpp = fopen(filename, "r");
+    if (fpp == NULL) {
+        printf("Could not open file %s\n", filename);
+        free(ret);
+        return NULL;
+    }
     if(fscanf(fpp, "%lf\n", &(ret->X_lay[0])) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->Zmin_lay[0])) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->Zmax_lay[0])) == 0) goto handle_error;
@@ -292,8 +323,8 @@ control_par * new_control_par(int cams) {
     ret->cal_img_base_name = (char **) calloc(ret->num_cams, sizeof(char *));
 
     for (cam = 0; cam < ret->num_cams; cam++) {
-        ret->img_base_name[cam] = (char *) malloc(SEQ_FNAME_MAX_LEN);
-        ret->cal_img_base_name[cam] = (char *) malloc(SEQ_FNAME_MAX_LEN);
+        ret->img_base_name[cam] = (char *) calloc(SEQ_FNAME_MAX_LEN, 1);
+        ret->cal_img_base_name[cam] = (char *) calloc(SEQ_FNAME_MAX_LEN, 1);
     }
 
     ret->mm = (mm_np *) malloc(sizeof(mm_np));
@@ -351,16 +382,19 @@ parsing to fail */
         return NULL;
     }
 
-    if (fscanf(par_file, "%d\n", &num_cams) != 1) {
+    if (fscanf(par_file, "%d\n", &num_cams) != 1 || num_cams < 1 || 
+        num_cams > 1000) 
+    {
         printf("Could not read number of cameras from %s", filename);
+        fclose(par_file);
         return NULL;
     }
     ret = new_control_par(num_cams);
     for (cam = 0; cam < ret->num_cams; cam++) {
-        if (fscanf(par_file, "%s\n", line) == 0) goto handle_error;
+        if (!read_name(par_file, line)) goto handle_error;
         strncpy(ret->img_base_name[cam], line, SEQ_FNAME_MAX_LEN);
         
-        if (fscanf(par_file, "%s\n", line) == 0) goto handle_error;
+        if (!read_name(par_file, line)) goto handle_error;
         strncpy(ret->cal_img_base_name[cam], line, SEQ_FNAME_MAX_LEN);
     }
     

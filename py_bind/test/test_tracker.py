@@ -12,7 +12,7 @@ import unittest
 import yaml
 import shutil
 import os
-from optv.tracker import Tracker
+from optv.tracker import Tracker, set_track_candidates, get_track_candidates
 from optv.memory import set_memory_limit
 from optv.calibration import Calibration
 from optv.parameters import ControlParams, VolumeParams, TrackingParams, \
@@ -108,6 +108,23 @@ class TestTracker(unittest.TestCase):
         self.tracker.full_forward_3d()
         # if it passes without error, we assume it's ok. The actual test is in
         # the C code.
+
+    def test_track_candidates(self):
+        """the number of link candidates is a run-time setting"""
+        self.assertEqual(get_track_candidates(), 4)
+        try:
+            for bad in (0, -1, 65):
+                with self.assertRaises(ValueError):
+                    set_track_candidates(bad)
+            self.assertEqual(get_track_candidates(), 4)
+            set_track_candidates(64)
+            self.assertEqual(get_track_candidates(), 64)
+            shutil.copytree("testing_fodder/track/res_orig/",
+                "testing_fodder/track/res/")
+            self.tracker.full_forward()
+        finally:
+            set_track_candidates(None)
+        self.assertEqual(get_track_candidates(), 4)
 
     def test_full_backward(self):
         """Automatic full backward correction phase."""
