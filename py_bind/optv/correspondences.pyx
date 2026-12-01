@@ -19,7 +19,7 @@ ctypedef np.intp_t ITYPE_t  # Add integer type definition
 
 import warnings
 
-from optv.memory cimport optv_clear_error, optv_last_error, optv_last_warning
+from optv.memory cimport optv_clear_error, optv_last_error, raise_last_error, optv_last_warning
 from optv.transforms cimport pixel_to_metric, dist_to_flat
 from optv.parameters cimport ControlParams, VolumeParams
 from optv.calibration cimport Calibration
@@ -264,7 +264,7 @@ def correspondences(list img_pts, list flat_coords, list cals,
         free(calib)
         free(corrected)
         free(match_counts)
-        raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+        raise_last_error()
     
     # Distribute data to return structures:
     sorted_pos = [None]*(num_cams - 1)
@@ -366,7 +366,7 @@ def single_cam_correspondence(list img_pts, list flat_coords, list cals):
         if p1 > -1:
             targ = img_pts[0][p1]
             clique_targs[0, pt, 0] = (<Target> targ)._targ.x
-            clique_targs[0, pt, 1] = (<Target> targ)._targ.x
+            clique_targs[0, pt, 1] = (<Target> targ)._targ.y
             # we also update the tnr, see docstring of correspondences
             (<Target> targ)._targ.tnr = pt
 

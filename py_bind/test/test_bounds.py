@@ -15,6 +15,7 @@ from optv.calibration import Calibration
 from optv.correspondences import MatchedCoords, correspondences
 from optv.image_processing import preprocess_image
 from optv.imgcoord import image_coordinates
+from optv.memory import set_memory_limit
 from optv.orientation import (external_calibration, full_calibration,
     point_positions)
 from optv.parameters import (ControlParams, SequenceParams, TargetParams,
@@ -95,8 +96,7 @@ class TestNames(unittest.TestCase):
             for cam in (-1, 4):
                 with self.assertRaises(IndexError):
                     setter(cam, 'x')
-                with self.assertRaises(IndexError):
-                    getter(cam)
+                self.assertIsNone(getter(cam))
 
     def test_parameter_files(self):
         """names from files, and the object is unchanged by a failure"""
@@ -173,6 +173,33 @@ class TestMatching(unittest.TestCase):
                 pos, ids, num = correspondences(*args)
                 self.assertEqual(num, sum(p.shape[1] for p in pos))
         self.assertGreater(correspondences(*scene(3, 900, eps=1.2))[2], 0)
+
+    def test_single_camera_positions(self):
+        """the returned positions are those of the targets, both x and y"""
+        args = scene(1, 20)
+        pos, ids, num = correspondences(*args)
+        self.assertEqual(num, 20)
+        np.testing.assert_array_equal(
+            pos[0][0], [args[0][0][int(i)].pos() for i in ids[0][0]])
+
+    def test_memory_error(self):
+        """whatever the limit, a result is either complete or an error"""
+        full = correspondences(*scene(4, 300))[1]
+        errors = 0
+        try:
+            for limit in [10**k for k in range(3, 9)] + [5*10**6, 2*10**7]:
+                set_memory_limit(limit)
+                try:
+                    result = correspondences(*scene(4, 300))[1]
+                except MemoryError as err:
+                    errors += 1
+                    self.assertIn('This computer', str(err))
+                else:
+                    for a, b in zip(full, result):
+                        np.testing.assert_array_equal(a, b)
+        finally:
+            set_memory_limit(None)
+        self.assertTrue(0 < errors < 8, errors)
 
     def test_inconsistent_input(self):
         targs, flat, cals, vpar, cpar = scene(4, 50)
@@ -269,9 +296,9 @@ class TestTracking(unittest.TestCase):
     def base(self, cam):
         return os.path.join(self.dir, 'c%d.' % cam)
 
-    def tracker(self):
+    def tracker(self, add_particle=0):
         tpar = TrackingParams(velocity_lims=[[-3., 3.]]*3, accel_lim=0.5,
-            angle_lim=120., add_particle=0)
+            angle_lim=120., add_particle=add_particle)
         spar = SequenceParams(image_base=[self.base(c) for c in range(4)],
             frame_range=(self.FRAMES[0], self.FRAMES[-1]))
         return Tracker(self.cpar, self.vpar, tpar, spar, self.cals, self.naming)
@@ -335,6 +362,133 @@ class TestTracking(unittest.TestCase):
         self.tracker().full_forward()
         self.assertEqual(len(self.links(2)), 2)
 
+    def read_all(self):
+        return {f: open(os.path.join(self.dir, f)).read()
+            for f in os.listdir(self.dir)}
+
+    def test_empty_frame_keeps_its_targets(self):
+        """a frame without particles neither loses targets nor gets others"""
+        self.write(lambda f: np.array([[0.1*f, 0., 0.], [0.1*f, 5., 0.]]))
+        with open('%s.3' % self.naming['corres'], 'w') as f:
+            f.write('0\n')
+        before = [[(t.pos(), t.count_pixels()) for t in read_targets(self.base(0), fr)]
+            for fr in self.FRAMES]
+        for run in range(2): # the buffer is not empty for the second
+            tracker = self.tracker()
+            tracker.full_forward()
+            tracker.full_forward()
+            tracker.full_backward()
+            after = [[(t.pos(), t.count_pixels())
+                for t in read_targets(self.base(0), fr)] for fr in self.FRAMES]
+            self.assertEqual(before, after)
+        with open('%s.3' % self.naming['corres']) as f:
+            self.assertIn(f.read().split(), (['0'], ['-1']))
+
+    def test_damaged_files_are_kept(self):
+        """a file that can't be read is an error, it's not written over"""
+        self.write(lambda f: np.array([[0.1*f, 0., 0.], [0.1*f, 5., 0.]]))
+        self.tracker().full_forward()
+        good = self.read_all()
+        num = 0
+        for name, run in (('corres', 'full_forward'), ('corres', 'full_backward'),
+            ('corres', 'full_forward_3d'),
+            ('linkage', 'full_backward'), ('prio', 'full_backward'),
+            ('c1.', 'full_forward'), ('c1.', 'full_backward')):
+            fname = ('c1.0003_targets' if name == 'c1.' else name + '.3')
+            content = good[fname]
+            for damaged in (content[:len(content)*2//3], 'nonsense',
+                content.replace('\n', '\nx', 1), None):
+                if damaged is None and (name in ('corres', 'c1.')):
+                    continue # a missing frame is legitimate
+                for f, text in good.items():
+                    with open(os.path.join(self.dir, f), 'w') as out:
+                        out.write(text)
+                path = os.path.join(self.dir, fname)
+                if damaged is None:
+                    os.remove(path)
+                else:
+                    with open(path, 'w') as out:
+                        out.write(damaged)
+                with self.assertRaises(IOError) as ctx:
+                    getattr(self.tracker(), run)()
+                self.assertIn(os.path.join(self.dir, name), str(ctx.exception))
+                if damaged is not None:
+                    with open(path) as f:
+                        self.assertEqual(f.read(), damaged)
+                if run == 'full_backward':
+                    with open('%s.3' % self.naming['corres']) as f:
+                        self.assertNotIn(f.read().split()[0], ('0', '-1'))
+                num += 1
+        self.assertEqual(num, 23)
+
+    def test_unwritable_results(self):
+        """results that can't be written are an error, targets aren't"""
+        self.write(lambda f: np.array([[0.1*f, 0., 0.], [0.1*f, 5., 0.]]))
+        for name in ('linkage', 'prio'):
+            naming = dict(self.naming)
+            naming[name] = os.path.join(self.dir, 'no_such_folder', name)
+            self.naming, keep = naming, self.naming
+            for run in ('full_forward', 'full_forward_3d'):
+                with self.assertRaises(IOError) as ctx:
+                    getattr(self.tracker(), run)()
+                self.assertIn('no_such_folder', str(ctx.exception))
+            self.naming = keep
+
+        if not hasattr(os, 'geteuid') or os.geteuid() == 0:
+            return # permissions don't apply
+        for frame in self.FRAMES:
+            os.chmod(self.base(0) + '%04d_targets' % frame, 0o444)
+        self.tracker().full_forward()
+        self.assertEqual(len(self.links(2)), 2)
+
+    def test_backward_adds_particles(self):
+        """a particle missing in one frame is completed by backward tracking"""
+        self.write(lambda f: np.array([[0.1*f, 0., 0.]]))
+        mm = self.cpar.get_multimedia_params()
+        # In frame 2 it is detected, but not matched.
+        with open('%s.2' % self.naming['corres'], 'w') as f:
+            f.write('1\n1 9. 9. 9. -1 -1 -1 -1\n')
+        for cam in range(4):
+            arr = read_targets(self.base(cam), 2)
+            arr[0].set_tnr(-1)
+            arr.write(self.base(cam).encode(), 2)
+        for frame in self.FRAMES:
+            prev, next_ = {3: (-1, 0), 4: (0, 0), 5: (0, -2)}.get(frame, (-1, -2))
+            for name, prio in (('linkage', ''), ('prio', ' 4')):
+                with open('%s.%d' % (self.naming[name], frame), 'w') as f:
+                    f.write('1\n%d %d 0. 0. 0.%s\n' % (prev, next_, prio))
+        self.tracker(add_particle=1).full_backward()
+        found = np.loadtxt('%s.2' % self.naming['corres'], skiprows=1, ndmin=2)
+        self.assertEqual(len(found), 2)
+        np.testing.assert_allclose(found[1, 1:4], [0.2, 0., 0.], atol=0.01)
+        self.assertEqual(self.links(3)[0, 0], 1)
+        self.assertEqual(self.links(2)[1, 1], 0)
+
+    def test_memory_errors(self):
+        """too little memory is always an error that says what the needs are"""
+        self.write(lambda f: np.array([[0.1*f, 0., 0.]]))
+        self.tracker().full_forward()
+        before = self.read_all()
+        tracker = self.tracker()
+        big = '%s.%d' % (self.naming['corres'], 2)
+        with open(big, 'w') as f:
+            f.write('30000\n' + '1 0. 0. 0. -1 -1 -1 -1\n'*30000)
+        try:
+            set_memory_limit(1000)
+            for run in (tracker.full_forward, tracker.full_forward_3d,
+                tracker.restart, tracker.full_backward, self.tracker):
+                with self.assertRaises(MemoryError) as ctx:
+                    run()
+                message = str(ctx.exception)
+                for part in ('memory budget', 'Reduce', 'This computer',
+                    'GB of memory', 'available now', 'no fixed limit'):
+                    self.assertIn(part, message)
+        finally:
+            set_memory_limit(None)
+        after = self.read_all()
+        del before['corres.2'], after['corres.2']
+        self.assertEqual(before, after)
+
     def test_many_particles(self):
         """tracking of 25000 forward and back, links stay as they were"""
         grid = np.array([(x, y, z) for x in range(50) for y in range(50)
@@ -389,6 +543,10 @@ class TestOtherInput(unittest.TestCase):
             np.testing.assert_array_equal(
                 preprocess_image(same, 1, cpar, 3),
                 preprocess_image(image, 1, cpar, 3))
+
+        out = np.zeros_like(image)
+        self.assertIs(preprocess_image(image, 1, cpar, 3, None, out), out)
+        np.testing.assert_array_equal(out, preprocess_image(image, 1, cpar, 3))
 
         for cam in (-1, 4):
             with self.assertRaises(ValueError):

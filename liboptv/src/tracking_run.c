@@ -61,7 +61,7 @@ tracking_run *tr_new(sequence_par *seq_par, track_par *tpar,
 {
     tracking_run *tr = (tracking_run *) malloc(sizeof(tracking_run));
     if (tr == NULL) {
-        optv_set_error("Out of memory allocating the tracking run.");
+        optv_set_memory_error("Out of memory allocating the tracking run.");
         return NULL;
     }
     tr->tpar = tpar;
@@ -73,7 +73,7 @@ tracking_run *tr_new(sequence_par *seq_par, track_par *tpar,
     
     tr->fb = (framebuf_base*) malloc(sizeof(framebuf));
     if (tr->fb == NULL)
-        optv_set_error("Out of memory allocating the frame buffers.");
+        optv_set_memory_error("Out of memory allocating the frame buffers.");
     if (tr->fb == NULL || !fb_init((framebuf*)tr->fb, buf_len, cpar->num_cams, 
         max_targets, corres_file_base, linkage_file_base, prio_file_base, 
         seq_par->img_base_name)) 

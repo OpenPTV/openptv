@@ -355,10 +355,17 @@ START_TEST(test_find_candidate_dense)
         pix[i].x = crd[i].x; pix[i].y = crd[i].y;
     }
     
+    count = find_all_candidates(crd, pix, N, -10., -10., 10., 10., 10, 3, 3, 100,
+        cand, &test_vpar, test_cpar, &test_cal);
+    fail_unless(count == N, "found %d candidates of %d", count, N);
+    
+    /* The other one is for callers who have room for MAXCAND. */
+    for (i = MAXCAND; i < N; i++) cand[i].pnr = -5;
     count = find_candidate(crd, pix, N, -10., -10., 10., 10., 10, 3, 3, 100,
         cand, &test_vpar, test_cpar, &test_cal);
-    
-    fail_unless(count == N, "found %d candidates of %d", count, N);
+    fail_unless(count == MAXCAND);
+    for (i = 0; i < MAXCAND; i++) fail_unless(cand[i].pnr == i);
+    for (i = MAXCAND; i < N; i++) fail_unless(cand[i].pnr == -5);
     
     free_control_par(test_cpar);
     free(pix); free(crd); free(cand);

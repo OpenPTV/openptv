@@ -10,4 +10,12 @@ cdef extern from "optv/optv_mem.h":
     int optv_mem_check(size_t nbytes, const char *what, const char *hint)
     const char *optv_last_error()
     void optv_clear_error()
+    int optv_error_is_memory()
     const char *optv_last_warning()
+
+# Inline, because every extension module has the error of its own copy of liboptv.
+cdef inline int raise_last_error() except -1:
+    msg = optv_last_error().decode('utf-8', 'replace')
+    if optv_error_is_memory():
+        raise MemoryError(msg)
+    raise IOError(msg)

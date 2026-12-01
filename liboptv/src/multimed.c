@@ -18,6 +18,7 @@ Routines contained:     -
 
 ****************************************************************************/
 
+#include "optv_mem.h"
 #include "multimed.h"
 
 /*  multimed_nlay() creates the Xq,Yq points for each X,Y point in the image space
@@ -312,10 +313,19 @@ void init_mmlut (volume_par *vpar, control_par *cpar, Calibration *cal) {
   
       /* fill mmlut structure */
       Ri = (double *) malloc (nr * sizeof (double));
+      Zi = (double *) malloc (nz * sizeof (double));
+      if (data == NULL || Ri == NULL || Zi == NULL) {
+          /* Not used if it's not there. */
+          free(data);
+          free(Ri);
+          free(Zi);
+          optv_set_memory_error("Out of memory allocating the lookup table of "
+              "%d x %d.", nr, nz);
+          return;
+      }
       for (i = 0; i < nr; i++)
         Ri[i] = i*rw;
 
-      Zi = (double *) malloc (nz * sizeof (double));
       for (i = 0; i < nz; i++)
         Zi[i] = Zmin_t + i*rw;
 

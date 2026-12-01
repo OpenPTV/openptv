@@ -22,7 +22,7 @@ cdef extern from "optv/track.h":
         TR_BUFSPACE, TR_MAX_CAMS, MAX_CANDS, TRACK_CANDS_MAX
     int track_forward_start(tracking_run *tr)
     int trackcorr_c_loop(tracking_run *run_info, int step)
-    void trackcorr_c_finish(tracking_run *run_info, int step)
+    int trackcorr_c_finish(tracking_run *run_info, int step)
     double trackback_c(tracking_run *run_info)
     int c_set_track_candidates "set_track_candidates" (int num_cands)
     int c_get_track_candidates "get_track_candidates" ()

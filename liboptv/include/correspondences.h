@@ -69,13 +69,13 @@ typedef struct {
 const candidate_stats *get_candidate_stats(void);
 
 /* subcomponents of correspondences, may be separately useful. */
-int** safely_allocate_target_usage_marks(int num_cams, int max_targets);
+int** safely_allocate_target_usage_marks(int num_cams);
+int** allocate_target_usage_marks(int num_cams, int max_targets);
 void deallocate_target_usage_marks(int** tusage, int num_cams);
 
 int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams, 
     int *target_counts);
-void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams,
-    int *target_counts);
+void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams);
 
 int four_camera_matching(correspond *list[4][4], int base_target_count, 
     double accept_corr, n_tupel *scratch, int scratch_size);

@@ -285,7 +285,7 @@ START_TEST(test_pairwise_matching)
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
     free(corrected);
-    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+    deallocate_adjacency_lists(list, cpar->num_cams);
 }
 END_TEST
 
@@ -323,7 +323,7 @@ START_TEST(test_four_camera_matching)
     /* Clean up */
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
-    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+    deallocate_adjacency_lists(list, cpar->num_cams);
     free(con);
 }
 END_TEST
@@ -369,7 +369,7 @@ START_TEST(test_three_camera_matching)
     match_pairs(list, corrected, frm, vpar, cpar, calib);
     
     con = (n_tupel *) malloc(4*16*sizeof(n_tupel));
-    tusage = safely_allocate_target_usage_marks(cpar->num_cams, 16);
+    tusage = safely_allocate_target_usage_marks(cpar->num_cams);
     
     /* high accept corr bcz of closeness to epipolar lines. */
     matched = three_camera_matching(list, 4, frm->num_targets, 100000., con, 
@@ -380,7 +380,7 @@ START_TEST(test_three_camera_matching)
     /* Clean up */
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
-    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+    deallocate_adjacency_lists(list, cpar->num_cams);
     deallocate_target_usage_marks(tusage, cpar->num_cams);
     free(con);
     free(vpar);
@@ -425,7 +425,7 @@ START_TEST(test_two_camera_matching)
     match_pairs(list, corrected, frm, vpar, cpar, calib);
     
     con = (n_tupel *) malloc(4*16*sizeof(n_tupel));
-    tusage = safely_allocate_target_usage_marks(cpar->num_cams, 16);
+    tusage = safely_allocate_target_usage_marks(cpar->num_cams);
     
     /* high accept corr bcz of closeness to epipolar lines. */
     matched = consistent_pair_matching(list, 2, frm->num_targets, 10000., con, 
@@ -436,7 +436,7 @@ START_TEST(test_two_camera_matching)
     /* Clean up */
     for (cam = 0; cam < cpar->num_cams; cam++) 
         free(corrected[cam]);
-    deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+    deallocate_adjacency_lists(list, cpar->num_cams);
     deallocate_target_usage_marks(tusage, cpar->num_cams);
     free(con);
     free(vpar);
@@ -579,7 +579,7 @@ START_TEST(test_candidate_limit)
             }
             for (k = 1; k < l->n; k++) fail_unless(l->p2[k-1] < l->p2[k]);
         }
-        deallocate_adjacency_lists(lim, 4, frm->num_targets);
+        deallocate_adjacency_lists(lim, 4);
     }
     fail_unless(checked > 100);
     
@@ -588,15 +588,15 @@ START_TEST(test_candidate_limit)
     safely_allocate_adjacency_lists(lim, 4, frm->num_targets);
     fail_unless(match_pairs(lim, corrected, frm, vpar, cpar, calib));
     fail_unless(st->truncated == 0 && optv_last_warning()[0] == '\0');
-    deallocate_adjacency_lists(lim, 4, frm->num_targets);
+    deallocate_adjacency_lists(lim, 4);
     
     /* Without a limit again: no leftover warning or statistics. */
     set_candidate_limit(0);
-    deallocate_adjacency_lists(full, 4, frm->num_targets);
+    deallocate_adjacency_lists(full, 4);
     safely_allocate_adjacency_lists(full, 4, frm->num_targets);
     fail_unless(match_pairs(full, corrected, frm, vpar, cpar, calib));
     fail_unless(st->truncated == 0 && optv_last_warning()[0] == '\0');
-    deallocate_adjacency_lists(full, 4, frm->num_targets);
+    deallocate_adjacency_lists(full, 4);
     fail_unless(optv_mem_reserved() == reserved_before);
 }
 END_TEST
@@ -730,9 +730,10 @@ START_TEST(test_four_camera_matching_unchanged)
             for (i = 0; i < counts[c1]; i++) {
                 item = &list[c1][c2][i];
                 item->p1 = i;
-                item->p2 = (int *) malloc(MAXT * sizeof(int));
-                item->corr = (double *) malloc(MAXT * sizeof(double));
-                item->dist = (double *) malloc(MAXT * sizeof(double));
+                item->corr = (double *) malloc(
+                    MAXT * (2*sizeof(double) + sizeof(int)));
+                item->dist = item->corr + MAXT;
+                item->p2 = (int *) (item->dist + MAXT);
                 for (t = 0; t < counts[c2]; t++) {
                     if (pick(10) >= k) continue;
                     item->p2[item->n] = t;
@@ -759,7 +760,7 @@ START_TEST(test_four_camera_matching_unchanged)
         total += found;
         nonempty += (found > 0);
         filled += (found == size);
-        deallocate_adjacency_lists(list, 4, counts);
+        deallocate_adjacency_lists(list, 4);
     }
     /* That the above did test something */
     fail_unless(nonempty > 1000 && nonempty < 3000 && filled > 100 && 

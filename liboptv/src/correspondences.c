@@ -173,7 +173,7 @@ void deallocate_target_usage_marks(int** tusage, int num_cams) {
     free(tusage);
 }
 
-/*  safely_allocate_target_usage_marks() allocates space for per-camera
+/*  allocate_target_usage_marks() allocates space for per-camera
     arrays marking whether a certain target was used . If some allocation
     failed, it cleans up memory and returns NULL. Allocated arrays are zeroed
     out initially by the C library.
@@ -183,7 +183,7 @@ void deallocate_target_usage_marks(int** tusage, int num_cams) {
     int max_targets - length of each per-camera array; must be at least the
         largest number of targets seen in any camera.
 */
-int** safely_allocate_target_usage_marks(int num_cams, int max_targets) {
+int** allocate_target_usage_marks(int num_cams, int max_targets) {
     int cam, error=0;
     int **tusage;
     
@@ -206,6 +206,19 @@ int** safely_allocate_target_usage_marks(int num_cams, int max_targets) {
     return NULL;
 }
 
+/*  safely_allocate_target_usage_marks() is allocate_target_usage_marks() for at
+    most MIN_SCRATCH_TARGETS targets in each camera. */
+int** safely_allocate_target_usage_marks(int num_cams) {
+    return allocate_target_usage_marks(num_cams, MIN_SCRATCH_TARGETS);
+}
+
+/* The number of targets is kept before each list, in a room that keeps the list
+   aligned. */
+#define LIST_ROOM 16
+static int list_length(correspond *list) {
+    return *(int *) ((char *) list - LIST_ROOM);
+}
+
 /*  deallocate_adjacency_lists() deallocates all pairwise arrays of posisible
     correspondence between targets, including the per-target candidate arrays,
     and gives their memory budget back. Assumes all unallocated subarrays are 
@@ -216,29 +229,24 @@ int** safely_allocate_target_usage_marks(int num_cams, int max_targets) {
     Arguments:
     correspond* lists[4][4]  - the array of arrays to clear.
     int num_cams - number of cameras to handle (up to 4).
-    int *target_counts - number of targets in each camera, as given to
-        safely_allocate_adjacency_lists().
 */
-void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams,
-    int *target_counts) 
-{
-    int c1, c2, i;
+void deallocate_adjacency_lists(correspond* lists[4][4], int num_cams) {
+    int c1, c2, i, num;
     size_t bytes;
     
     for (c1 = 0; c1 < num_cams - 1; c1++) {
         for (c2 = c1 + 1; c2 < num_cams; c2++) {
             if (lists[c1][c2] == NULL) continue;
             
-            bytes = (size_t) target_counts[c1] * sizeof(correspond);
-            for (i = 0; i < target_counts[c1]; i++) {
+            num = list_length(lists[c1][c2]);
+            bytes = (size_t) num * sizeof(correspond);
+            for (i = 0; i < num; i++) {
                 if (lists[c1][c2][i].n > 0) 
                     bytes += (size_t) lists[c1][c2][i].n * CAND_BYTES;
-                free(lists[c1][c2][i].p2);
-                free(lists[c1][c2][i].corr);
-                free(lists[c1][c2][i].dist);
+                free(lists[c1][c2][i].corr); /* holds the others too */
             }
             optv_mem_release(bytes);
-            free(lists[c1][c2]);
+            free((char *) lists[c1][c2] - LIST_ROOM);
             lists[c1][c2] = NULL;
         }
     }
@@ -260,6 +268,7 @@ int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams,
     int *target_counts) 
 {
     int c1, c2, error=0;
+    char *block;
 
     for (c1 = 0; c1 < num_cams - 1; c1++) {
         for (c2 = c1 + 1; c2 < num_cams; c2++) {
@@ -281,12 +290,14 @@ int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams,
             }
             
             /* calloc leaves n = 0 and all candidate pointers NULL. */
-            lists[c1][c2] = (correspond *) calloc(
-                target_counts[c1] > 0 ? target_counts[c1] : 1, 
-                sizeof(correspond));
-            if (lists[c1][c2] == NULL) {
+            block = (char *) calloc(1, LIST_ROOM + 
+                (size_t) target_counts[c1] * sizeof(correspond));
+            if (block != NULL) {
+                *(int *) block = target_counts[c1];
+                lists[c1][c2] = (correspond *) (block + LIST_ROOM);
+            } else {
                 optv_mem_release((size_t) target_counts[c1] * sizeof(correspond));
-                optv_set_error("Out of memory allocating the correspondence "
+                optv_set_memory_error("Out of memory allocating the correspondence "
                     "lists for %d targets. Reduce the number of targets.",
                     target_counts[c1]);
                 error = 1;
@@ -297,7 +308,7 @@ int safely_allocate_adjacency_lists(correspond* lists[4][4], int num_cams,
     
     if (error == 0) return 1;
     
-    deallocate_adjacency_lists(lists, num_cams, target_counts);
+    deallocate_adjacency_lists(lists, num_cams);
     return 0;
 }
 
@@ -521,6 +532,35 @@ void set_candidate_limit(int limit) {
 int get_candidate_limit(void) { return candidate_limit; }
 const candidate_stats *get_candidate_stats(void) { return &cand_stats; }
 
+/* Reserves memory for candidates. Asking for each target would be slow, so that
+   more is reserved at once and kept in `room`. */
+#define RESERVE_AHEAD ((size_t) 1024 * 1024)
+static int reserve_candidates(size_t bytes, size_t *room) {
+    const char *what = "the epipolar match candidates";
+    const char *hint = "Dense images produce many candidates per target. "
+        "Reduce the epipolar search zone (volume parameters "
+        "eps0 / the observed volume size), tighten the "
+        "candidate similarity limits (cn, cnx, cny, csumg), "
+        "reduce the number of detected targets, or set a "
+        "limit on candidates (set_candidate_limit).";
+    
+    if (bytes > *room && optv_mem_reserve(bytes + RESERVE_AHEAD, what, hint))
+        *room += bytes + RESERVE_AHEAD;
+    
+    if (bytes > *room) {
+        /* Near the limit only what is needed is asked for. */
+        optv_clear_error();
+        if (!optv_mem_reserve(bytes - *room, what, hint)) {
+            optv_mem_release(*room);
+            *room = 0;
+            return 0;
+        }
+        *room = bytes;
+    }
+    *room -= bytes;
+    return 1;
+}
+
 /* Best first. This is the grade corr/dist by which matches are accepted and
    ranked, written without division because dist may be 0. */
 static int compare_grade(const void *a, const void *b) {
@@ -554,6 +594,7 @@ static int compare_pnr(const void *a, const void *b) {
 int match_pairs(correspond *list[4][4], coord_2d **corrected, 
     frame *frm, volume_par *vpar, control_par *cpar, Calibration **calib) 
 {
+    size_t room = 0; /* reserved and not used yet */
     int i1, i2, i, j, pt1, count, max_targets = 0;
     double xa12, ya12, xb12, yb12; /* Epipolar line edges */
     candidate *cand;
@@ -571,7 +612,7 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
     cand = (candidate *) malloc((max_targets > 0 ? max_targets : 1) 
         * sizeof(candidate));
     if (cand == NULL) {
-        optv_set_error("Out of memory allocating the candidate search "
+        optv_set_memory_error("Out of memory allocating the candidate search "
             "buffer for %d targets. Reduce the number of targets.", 
             max_targets);
         return 0;
@@ -593,7 +634,7 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
                 pt1 = corrected[i1][i].pnr;
 
                 /* search for a conjugate point in corrected[i2] */
-                count = find_candidate(corrected[i2], frm->targets[i2],
+                count = find_all_candidates(corrected[i2], frm->targets[i2],
                     frm->num_targets[i2], xa12, ya12, xb12, yb12, 
                     frm->targets[i1][pt1].n, frm->targets[i1][pt1].nx,
                     frm->targets[i1][pt1].ny, frm->targets[i1][pt1].sumg, cand, 
@@ -617,35 +658,24 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
                 
                 /* Store exactly the candidates found. The budget check is
                    what stops very dense scenes from exhausting memory. */
-                if (!optv_mem_reserve((size_t) count * CAND_BYTES,
-                        "the epipolar match candidates",
-                        "Dense images produce many candidates per target. "
-                        "Reduce the epipolar search zone (volume parameters "
-                        "eps0 / the observed volume size), tighten the "
-                        "candidate similarity limits (cn, cnx, cny, csumg), "
-                        "reduce the number of detected targets, or set a "
-                        "limit on candidates (set_candidate_limit).")) 
-                {
+                if (!reserve_candidates((size_t) count * CAND_BYTES, &room)) {
                     free(cand);
                     return 0;
                 }
                 
-                item->p2 = (int *) malloc(count * sizeof(int));
-                item->corr = (double *) malloc(count * sizeof(double));
-                item->dist = (double *) malloc(count * sizeof(double));
-                if (item->p2 == NULL || item->corr == NULL || 
-                    item->dist == NULL) 
-                {
-                    free(item->p2);   item->p2 = NULL;
-                    free(item->corr); item->corr = NULL;
-                    free(item->dist); item->dist = NULL;
-                    optv_mem_release((size_t) count * CAND_BYTES);
-                    optv_set_error("Out of memory storing %d match candidates "
+                /* One block, the doubles first for alignment. */
+                item->corr = (double *) malloc((size_t) count * CAND_BYTES);
+                if (item->corr == NULL) {
+                    optv_mem_release((size_t) count * CAND_BYTES + room);
+                    optv_set_memory_error("Out of memory storing %d match candidates "
                         "for one target. Reduce the epipolar search zone or "
                         "the number of targets.", count);
                     free(cand);
                     return 0;
                 }
+                
+                item->dist = item->corr + count;
+                item->p2 = (int *) (item->dist + count);
                 
                 for (j = 0; j < count; j++) {
                     item->p2[j] = cand[j].pnr;
@@ -657,6 +687,7 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
         }
     }
     
+    optv_mem_release(room);
     free(cand);
     
     if (cand_stats.truncated > 0) {
@@ -725,6 +756,7 @@ int take_best_candidates(n_tupel *src, n_tupel *dst,
                 tusage[cam][tnum]++;
         }
         dst[taken] = src[cand];
+        for (cam = num_cams; cam < 4; cam++) dst[taken].p[cam] = -1;
         taken++;
     }
     return taken;
@@ -770,7 +802,7 @@ static int grow_scratch(n_tupel **scratch, int *scratch_size, size_t *reserved)
     tmp = (n_tupel *) realloc(*scratch, (size_t) new_size * sizeof(n_tupel));
     if (tmp == NULL) {
         optv_mem_release(extra);
-        optv_set_error("Out of memory storing %d candidate matches. Reduce "
+        optv_set_memory_error("Out of memory storing %d candidate matches. Reduce "
             "the epipolar search zone or the number of targets.", new_size);
         return 0;
     }
@@ -865,7 +897,7 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   con0 = (n_tupel *) malloc(4*scratch_n * sizeof(n_tupel));
   con = (n_tupel *) malloc(4*scratch_n * sizeof(n_tupel)); 
   if (con0 == NULL || con == NULL) {
-      optv_set_error("Out of memory allocating the correspondence search "
+      optv_set_memory_error("Out of memory allocating the correspondence search "
           "buffers for %d targets. Reduce the number of targets.", nmax);
       free(con0);
       free(con);
@@ -873,9 +905,9 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
       return NULL;
   }
   
-  tim = safely_allocate_target_usage_marks(cpar->num_cams, nmax);
+  tim = allocate_target_usage_marks(cpar->num_cams, nmax);
   if (tim == NULL) {
-      optv_set_error("Out of memory allocating the target usage marks for "
+      optv_set_memory_error("Out of memory allocating the target usage marks for "
           "%d targets. Reduce the number of targets.", nmax);
       free(con0);
       free(con);
@@ -898,19 +930,12 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
    number of targets in any image (if we will implement the cyclic search) but for 
    a while we always start with the cam1
 */     	
-  for (i = 0; i < scratch_size; i++) {
-    for (j = 0; j < cpar->num_cams; j++) {
-        con0[i].p[j] = -1;
-    }
-    con0[i].corr = 0.0;
-  }
-  
   for (i=0; i<4; i++)  match_counts[i] = 0; 
 
   /* Generate adjacency lists: mark candidates for correspondence.
      matching  1 -> 2,3,4  +  2 -> 3,4  +  3 -> 4 */
   if (!match_pairs(list, corrected, frm, vpar, cpar, calib)) {
-      deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+      deallocate_adjacency_lists(list, cpar->num_cams);
       deallocate_target_usage_marks(tim, cpar->num_cams);
       free(con0);
       free(con);
@@ -973,7 +998,7 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   }
   
   /* free all other allocations */
-  deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+  deallocate_adjacency_lists(list, cpar->num_cams);
   deallocate_target_usage_marks(tim, cpar->num_cams);
   free (con0);
   optv_mem_release(fixed_bytes);
@@ -981,7 +1006,7 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   return con;
 
 fail:
-  deallocate_adjacency_lists(list, cpar->num_cams, frm->num_targets);
+  deallocate_adjacency_lists(list, cpar->num_cams);
   deallocate_target_usage_marks(tim, cpar->num_cams);
   free(con0);
   free(con);

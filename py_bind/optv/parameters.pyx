@@ -401,8 +401,9 @@ cdef class SequenceParams:
         
     # Get image base name of camera #cam
     def get_img_base_name(self, cam):
-        """Get image base name of camera #cam"""
-        _check_camera(cam, self._sequence_par[0].num_cams)
+        """Get image base name of camera #cam, None if there is no such camera"""
+        if cam < 0 or cam >= self._sequence_par[0].num_cams:
+            return None
         cdef char * c_str = self._sequence_par[0].img_base_name[cam]
         if c_str is NULL:
             return None
@@ -728,8 +729,9 @@ cdef class ControlParams:
         
     # Get image base name of camera #cam
     def get_img_base_name(self, cam):
-        """Get image base name of camera #cam"""
-        _check_camera(cam, self._control_par[0].num_cams)
+        """Get image base name of camera #cam, None if there is no such camera"""
+        if cam < 0 or cam >= self._control_par[0].num_cams:
+            return None
         cdef char * c_str = self._control_par[0].img_base_name[cam]
         if c_str is NULL:
             return None
@@ -742,8 +744,10 @@ cdef class ControlParams:
     
     # Get calibration image base name of camera #cam
     def get_cal_img_base_name(self, cam):
-        """Get calibration image base name of camera #cam"""
-        _check_camera(cam, self._control_par[0].num_cams)
+        """Get calibration image base name of camera #cam, None if there is no such
+        camera"""
+        if cam < 0 or cam >= self._control_par[0].num_cams:
+            return None
         cdef char * c_str = self._control_par[0].cal_img_base_name[cam]
         if c_str is NULL:
             return None

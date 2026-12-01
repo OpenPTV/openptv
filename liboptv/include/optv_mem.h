@@ -44,6 +44,11 @@ const char *optv_last_error(void);
 void   optv_set_error(const char *fmt, ...);
 void   optv_clear_error(void);
 
+/* For errors of memory, adds what the computer has to the message. 
+   optv_error_is_memory() tells whether the last error is of that kind. */
+void   optv_set_memory_error(const char *fmt, ...);
+int    optv_error_is_memory(void);
+
 /* Something the user should know about the last operation although it 
    succeeded ("" if none), e.g. that match candidates were dropped. */
 const char *optv_last_warning(void);

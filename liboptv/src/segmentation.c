@@ -25,19 +25,28 @@ typedef short targpix[2];
 #define SEG_HINT "Reduce the image size or search area, or raise the grey " \
     "value threshold so fewer targets are detected."
 
+#define USUAL_TARGETS 20480
+
 /* grow_targets() makes the output array hold at least `need` targets. */
 static int grow_targets(target **pix, int *cap, int need) {
     int newcap = (*cap < INT_MAX / 2) ? *cap * 2 : INT_MAX;
     target *tmp;
     
     if (newcap < need) newcap = need;
-    if (newcap < 1024) newcap = 1024;
+    
+    /* Start with room for most images, if there's memory: growing copies. */
+    if (*cap == 0 && newcap < USUAL_TARGETS) {
+        newcap = USUAL_TARGETS;
+        if (!optv_mem_check((size_t) newcap * sizeof(target), "", "")) 
+            newcap = (need < 1024) ? 1024 : need;
+        optv_clear_error();
+    }
     
     if (!optv_mem_check((size_t) (newcap - *cap) * sizeof(target),
             "the detected targets array", SEG_HINT)) return 0;
     tmp = (target *) realloc(*pix, (size_t) newcap * sizeof(target));
     if (tmp == NULL) {
-        optv_set_error("Out of memory growing the detected targets array to "
+        optv_set_memory_error("Out of memory growing the detected targets array to "
             "%d targets. %s", newcap, SEG_HINT);
         return 0;
     }
@@ -50,7 +59,7 @@ static int grow_targets(target **pix, int *cap, int need) {
 static int grow_waitlist(targpix **wl, int *cap) {
     targpix *tmp = (targpix *) realloc(*wl, (size_t) *cap * 2 * sizeof(targpix));
     if (tmp == NULL) {
-        optv_set_error("Out of memory growing the connectivity search list. "
+        optv_set_memory_error("Out of memory growing the connectivity search list. "
             "A single target blob is too large: raise the grey value "
             "threshold or lower the discontinuity limit.");
         return 0;
@@ -182,7 +191,7 @@ static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin,
     if (img0 == NULL || waitlist == NULL) {
         free(img0);
         free(waitlist);
-        optv_set_error("Out of memory copying a %dx%d image for target "
+        optv_set_memory_error("Out of memory copying a %dx%d image for target "
             "recognition.", imx, imy);
         return -1;
     }
@@ -257,10 +266,18 @@ static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin,
                             ya = yn;
                         if (yn > yb)
                             yb = yn;
-                        if (n_wait >= wl_cap && !grow_waitlist(&waitlist, &wl_cap)) {
-                            free(img0);
-                            free(waitlist);
-                            return -1;
+                        if (n_wait >= wl_cap) {
+                            /* Not by their own addresses, which would have them
+                               reloaded on each use. */
+                            targpix *longer = waitlist;
+                            int longer_cap = wl_cap;
+                            if (!grow_waitlist(&longer, &longer_cap)) {
+                                free(img0);
+                                free(waitlist);
+                                return -1;
+                            }
+                            waitlist = longer;
+                            wl_cap = longer_cap;
                         }
                         waitlist[n_wait][0] = xn;   waitlist[n_wait][1] = yn;
                         
@@ -426,7 +443,7 @@ static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin,
         free(label_img);
         free(peaks);
         free(waitlist);
-        optv_set_error("Out of memory labeling a %dx%d image for target "
+        optv_set_memory_error("Out of memory labeling a %dx%d image for target "
             "recognition.", imx, imy);
         return -1;
     }
@@ -465,7 +482,7 @@ static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin,
                   else {
                       tmp = (peak *) realloc(peaks, new_cap * sizeof(peak));
                       if (tmp == NULL) 
-                          optv_set_error("Out of memory growing the peaks "
+                          optv_set_memory_error("Out of memory growing the peaks "
                               "list to %d peaks. %s", new_cap, SEG_HINT);
                   }
                   if (tmp == NULL) {
@@ -529,10 +546,17 @@ static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin,
                         {
                           *(label_img + imx*yn + xn) = n_peaks;
 
-                          if (n_wait >= wl_cap && 
-                              !grow_waitlist(&waitlist, &wl_cap)) {
-                              free(label_img); free(peaks); free(waitlist);
-                              return -1;
+                          if (n_wait >= wl_cap) {
+                              /* Not by their own addresses, which would have them
+                                 reloaded on each use. */
+                              targpix *longer = waitlist;
+                              int longer_cap = wl_cap;
+                              if (!grow_waitlist(&longer, &longer_cap)) {
+                                  free(label_img); free(peaks); free(waitlist);
+                                  return -1;
+                              }
+                              waitlist = longer;
+                              wl_cap = longer_cap;
                           }
                           waitlist[n_wait][0] = xn; waitlist[n_wait][1] = yn;
                           n_wait++;

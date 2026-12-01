@@ -3,6 +3,8 @@ cimport numpy as np
 np.import_array()
 
 from libc.stdlib cimport calloc, free
+from optv.memory cimport (optv_clear_error, optv_error_is_memory, 
+    raise_last_error)
 
 # Import custom types from .pxd files
 from optv.calibration cimport Calibration
@@ -83,6 +85,8 @@ def match_detection_to_ref(Calibration cal,
 
     sorted_targs = sortgrid(cal._calibration, cparam._control_par,
                             len(ref_pts), ref_coord, len(img_pts), eps, img_pts._tarr)
+    if sorted_targs == NULL:
+        raise_last_error()
 
     t.set(sorted_targs, len(ref_pts), 1)
     return t
@@ -337,13 +341,15 @@ def full_calibration(Calibration cal,
     orip[0].interfflag = 0 # This also solves for the glass, I'm skipping it.
     
     err_est = np.empty((NPAR + 1) * sizeof(double))
+    optv_clear_error()
     residuals = orient(cal._calibration, cparam._control_par, len(ref_pts), 
         ref_coord, img_pts._tarr, orip, <double *>err_est.data)
     
     free(orip)
     
     if residuals == NULL:
-        free(residuals)
+        if optv_error_is_memory():
+            raise_last_error()
         raise ValueError("Orientation iteration failed, need better setup.")
     
     # The residuals are of the reference points.
@@ -380,6 +386,8 @@ def dumbbell_target_func(np.ndarray[ndim=3, dtype=DTYPE_t] targets,
         int cam, num_cams
     
     _check_targets(targets, cals)
+    # The memory of each target is read as is.
+    targets = np.ascontiguousarray(targets)
     num_cams = targets.shape[1]
     num_pts = targets.shape[0]
     ctargets = <vec2d **>calloc(num_pts, sizeof(vec2d*))
@@ -388,5 +396,8 @@ def dumbbell_target_func(np.ndarray[ndim=3, dtype=DTYPE_t] targets,
         targ = targets[pt]
         ctargets[pt] = <vec2d *>(targ.data)
     
-    return weighted_dumbbell_precision(ctargets, num_pts, num_cams, 
+    ret = weighted_dumbbell_precision(ctargets, num_pts, num_cams, 
         cparam._control_par.mm, calib,  db_length, db_weight)
+    free(ctargets)
+    free(calib)
+    return ret

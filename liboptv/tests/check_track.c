@@ -1000,19 +1000,42 @@ END_TEST
 
 START_TEST(test_track_empty_frame)
 {
-    /* An empty frame is not an error. Nothing is added to it: its targets
-       are not read. */
+    /* An empty frame is not an error. It has its own targets, from which a 
+       particle may be added. */
     Calibration *calib[3];
     tracking_run *run = big_scene(calib, 0, 1);
     frame *third;
+    int cam;
+    target own[3][2];
+    char name[64];
     
-    run->tpar->add = 1;
+    for (cam = 0; cam < 3; cam++) {
+        sprintf(name, "big_img%d.", cam);
+        fail_unless(read_targets(own[cam], name, 10003) == 1);
+    }
+    
+    run->tpar->add = 0;
     fail_unless(track_forward_start(run));
     third = run->fb->buf[3];
     fail_unless(third->num_parts == -1);
+    for (cam = 0; cam < 3; cam++) {
+        fail_unless(third->num_targets[cam] == 1);
+        fail_unless(compare_targets(third->targets[cam], &own[cam][0]));
+    }
     fail_unless(trackcorr_c_loop(run, 10001));
     fail_unless(trackcorr_c_loop(run, 10002));
     fail_unless(third->num_parts == -1);
+    
+    run->tpar->add = 1;
+    fail_unless(track_forward_start(run));
+    fail_unless(third == run->fb->buf[0] || third == run->fb->buf[1] ||
+        third == run->fb->buf[2] || third == run->fb->buf[3]);
+    third = run->fb->buf[3];
+    fail_unless(trackcorr_c_loop(run, 10001));
+    fail_unless(trackcorr_c_loop(run, 10002));
+    fail_unless(third->num_parts == 1, "%d", third->num_parts);
+    fail_unless(fabs(third->path_info[0].x[0] - 0.02) < 1e-3);
+    fail_unless(fabs(third->path_info[0].x[1]) < 1e-3);
     big_scene_clean();
 }
 END_TEST

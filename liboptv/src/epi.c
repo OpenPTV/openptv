@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 
 #include "epi.h"
 
@@ -90,7 +91,7 @@ void epi_mm_2D (double xl, double yl, Calibration *cal1, mm_np *mmp, volume_par 
 /* for candidate search */
 #define quality_ratio(a,b) ( ((a) < (b)) ? (double) (a)/(b) : (double) (b)/(a) )
 
-/*  find_candidate() is searching in the image space of the image all the 
+/*  search_candidates() is searching in the image space of the image all the 
     candidates around the epipolar line originating from another camera. It is 
     a binary search in an x-sorted coord-set, exploits shape information of the
     particles.
@@ -124,9 +125,9 @@ void epi_mm_2D (double xl, double yl, Calibration *cal1, mm_np *mmp, volume_par 
     int count - the number of selected candidates, length of cand array. 
         Negative if epipolar line out of sensor array.
 */
-int find_candidate (coord_2d *crd, target *pix, int num, 
+static int search_candidates (coord_2d *crd, target *pix, int num, 
     double xa, double ya, double xb, double yb, int n, int nx, int ny, int sumg, 
-    candidate cand[], volume_par *vpar, control_par *cpar, Calibration *cal)
+    candidate cand[], int max_cands, volume_par *vpar, control_par *cpar, Calibration *cal)
 {
   register int	j;
   int	       	j0, dj, p2, count = 0;
@@ -218,6 +219,11 @@ int find_candidate (coord_2d *crd, target *pix, int num,
       /* No cap on the number of candidates: cand[] must hold up to `num`
          elements, which is the most that can ever be found. */
             
+      if (count >= max_cands) {
+          printf("More candidates than (%d): %d\n", max_cands, count);
+          return count;
+      }
+
       /* empirical correlation coefficient from shape and brightness 
          parameters */
       corr = (4*qsumg + 2*qn + qnx + qny);
@@ -231,5 +237,25 @@ int find_candidate (coord_2d *crd, target *pix, int num,
       count++;
   }
   return count;
+}
+
+/* find_all_candidates() finds all the candidates. cand[] must have room for 
+   num of them. */
+int find_all_candidates (coord_2d *crd, target *pix, int num, 
+    double xa, double ya, double xb, double yb, int n, int nx, int ny, int sumg, 
+    candidate cand[], volume_par *vpar, control_par *cpar, Calibration *cal)
+{
+    return search_candidates(crd, pix, num, xa, ya, xb, yb, n, nx, ny, sumg, 
+        cand, INT_MAX, vpar, cpar, cal);
+}
+
+/* find_candidate() finds the first MAXCAND candidates at most, which is the 
+   room that cand[] must have. */
+int find_candidate (coord_2d *crd, target *pix, int num, 
+    double xa, double ya, double xb, double yb, int n, int nx, int ny, int sumg, 
+    candidate cand[], volume_par *vpar, control_par *cpar, Calibration *cal)
+{
+    return search_candidates(crd, pix, num, xa, ya, xb, yb, n, nx, ny, sumg, 
+        cand, MAXCAND, vpar, cpar, cal);
 }
 

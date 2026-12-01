@@ -7,6 +7,7 @@
  *
  ***************************************************************************/
 
+#include "optv_mem.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include "image_processing.h"
@@ -143,8 +144,15 @@ int fast_box_blur(int filt_span, unsigned char *src, unsigned char *dest,
     n = 2*filt_span + 1;
     nq = n*n;
     
-    if ((row_accum = (int *)calloc(image_size, sizeof(int))) == NULL) return 0;
-    if ((col_accum = (int *)calloc(cpar->imx, sizeof(int))) == NULL) return 0;
+    row_accum = (int *)calloc(image_size, sizeof(int));
+    col_accum = (int *)calloc(cpar->imx, sizeof(int));
+    if (row_accum == NULL || col_accum == NULL) {
+        free(row_accum);
+        free(col_accum);
+        optv_set_memory_error("Out of memory smoothing a %dx%d image.", 
+            cpar->imx, cpar->imy);
+        return 0;
+    }
     
     /* Sum over lines first [1]: */
     for (i = 0; i < cpar->imy; i++) {
@@ -383,10 +391,14 @@ int prepare_image(unsigned char  *img, unsigned char  *img_hp, int dim_lp,
 
   img_lp = (unsigned char *) calloc (image_size, 1);
   if ( ! img_lp) {
-      puts ("calloc for img_lp --> error");
+      optv_set_memory_error("Out of memory preparing a %dx%d image.", 
+          cpar->imx, cpar->imy);
       return 0;
   }
-  fast_box_blur(dim_lp, img, img_lp, cpar);
+  if (!fast_box_blur(dim_lp, img, img_lp, cpar)) {
+      free(img_lp);
+      return 0;
+  }
   subtract_img (img, img_lp, img_hp, cpar);
   
   /* consider field mode */
@@ -406,8 +418,10 @@ int prepare_image(unsigned char  *img, unsigned char  *img_hp, int dim_lp,
             return 0;
         }
         for (i = 0; i < 9; i++) {
-            if (fscanf(fp, "%lf", (double *)filt + i) == 0) {
+            if (fscanf(fp, "%lf", (double *)filt + i) != 1) {
+                printf("Bad format for filter file %s\n", filter_file);
                 fclose(fp);
+                free(img_lp);
                 return 0;
             }
         }

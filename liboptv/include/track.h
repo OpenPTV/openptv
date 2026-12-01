@@ -20,6 +20,9 @@
  */
 #define TR_BUFSPACE 4
 #define TR_MAX_CAMS 4
+/* Not a limit, kept for code that refers to it: the usual initial capacity of
+   frame buffers, for tr_new(). */
+#define MAX_TARGETS 20000
 #define MAX_CANDS 4         // max candidates, nearest neighbours
 #define TRACK_CANDS_MAX 64
 #define ADD_PART 3          // search region 3 pix around a particle
@@ -61,11 +64,12 @@ void copy_foundpix_array(foundpix *dest, foundpix *src, int arr_len, \
     int num_cams);
 void point_to_pixel (vec2d v1, vec3d point, Calibration *cal, control_par *cpar);
 
-/* These return 0 (trackback_c: a negative number) if memory ran out, see
-   optv_last_error(). The run must then be restarted to be used again. */
+/* These return 0 (trackback_c: a negative number) if memory ran out, or a file
+   can't be read or written, see optv_last_error(). The run must then be
+   restarted to be used again. */
 int track_forward_start(tracking_run *tr);
 int trackcorr_c_loop (tracking_run *run_info, int step);
-void trackcorr_c_finish(tracking_run *run_info, int step);
+int trackcorr_c_finish(tracking_run *run_info, int step);
 double trackback_c(tracking_run *run_info);
 
 /* add_particle() inserts a particle at a given position to the end of the 

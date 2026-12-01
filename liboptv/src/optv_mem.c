@@ -21,7 +21,7 @@
   #include <unistd.h>
 #endif
 
-#define OPTV_ERR_LEN 1024
+#define OPTV_ERR_LEN 2048
 
 /* The user limit lives in the process environment, not in a static variable:
    every Python extension module carries its own copy of this library, and the
@@ -29,6 +29,7 @@
 #define LIMIT_ENV "OPTV_MEMORY_LIMIT_BYTES"
 static size_t reserved = 0;
 static char last_error[OPTV_ERR_LEN] = "";
+static int error_is_memory = 0;
 static char last_warning[OPTV_ERR_LEN] = "";
 
 #define MEGABYTE ((size_t) 1024 * 1024)
@@ -253,13 +254,50 @@ void optv_set_warning(const char *fmt, ...) {
 }
 
 const char *optv_last_error(void) { return last_error; }
-void optv_clear_error(void) { last_error[0] = '\0'; }
+int optv_error_is_memory(void) { return error_is_memory; }
+void optv_clear_error(void) { 
+    last_error[0] = '\0'; 
+    error_is_memory = 0;
+}
 
 void optv_set_error(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(last_error, OPTV_ERR_LEN, fmt, ap);
     va_end(ap);
+    error_is_memory = 0;
+}
+
+/* Adds what the user's computer has to offer to the error message. */
+static void explain_memory_error(void) {
+    const double GB = 1024.0 * (double) MEGABYTE;
+    size_t total = optv_physical_memory(), avail = optv_available_memory();
+    size_t len = strlen(last_error);
+    
+    if (total > 0) {
+        snprintf(last_error + len, OPTV_ERR_LEN - len, 
+            " This computer (or container) has %.1f GB of memory", total / GB);
+        len = strlen(last_error);
+        if (avail != (size_t) -1) {
+            snprintf(last_error + len, OPTV_ERR_LEN - len, 
+                ", of which %.1f GB are available now", avail / GB);
+            len = strlen(last_error);
+        }
+        snprintf(last_error + len, OPTV_ERR_LEN - len, ".");
+        len = strlen(last_error);
+    }
+    snprintf(last_error + len, OPTV_ERR_LEN - len, " How much is needed depends "
+        "on the data and the parameters, there is no fixed limit in the "
+        "library: a computer with more memory can process more.");
+    error_is_memory = 1;
+}
+
+void optv_set_memory_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(last_error, OPTV_ERR_LEN, fmt, ap);
+    va_end(ap);
+    explain_memory_error();
 }
 
 size_t optv_mem_reserved(void) { return reserved; }
@@ -275,7 +313,8 @@ int optv_mem_check(size_t bytes, const char *what, const char *hint) {
     if (automatic) {
         /* A recent enough limit will do for a small request. Never refuse
            one before asking how much memory is available right now. */
-        if (snap_limit > 0 && bytes < MEGABYTE && 
+        if (snap_limit > 0 && 
+            (bytes < MEGABYTE || bytes < snap_limit / 64) && 
             reserved < snap_reserved + SNAPSHOT_BYTES && 
             time(NULL) - snap_time <= 1 && fits(bytes, snap_limit)) 
             return 1;
@@ -295,6 +334,7 @@ int optv_mem_check(size_t bytes, const char *what, const char *hint) {
         "The budget was set by set_memory_limit(), optv_set_memory_limit() or "
         "the OPTV_MEMORY_LIMIT_MB environment variable: raise it if the "
         "machine has more memory available.");
+    explain_memory_error();
     return 0;
 }
 

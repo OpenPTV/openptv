@@ -1,7 +1,7 @@
 # Implementation of the trackin_frame_buf minimal interface.
 
 from libc.stdlib cimport malloc, calloc, free
-from optv.memory cimport (optv_clear_error, optv_last_error, 
+from optv.memory cimport (optv_clear_error, optv_last_error, raise_last_error, 
     optv_mem_check)
 cimport numpy as np
 import numpy as np
@@ -241,7 +241,7 @@ def read_targets(basename, int frame_num):
     if file_count > 0 and not optv_mem_check(
             <size_t> file_count * sizeof(target), b"the targets array", 
             b"Reduce the number of targets in the file."):
-        raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+        raise_last_error()
     tarr = <target *>malloc((file_count if file_count > 0 else 1) * sizeof(target))
     if tarr == NULL:
         raise MemoryError("Cannot allocate targets array")
@@ -334,13 +334,13 @@ cdef class Frame:
             free(targ_fb)
             if not 1 <= self._num_cams <= 4:
                 raise ValueError(optv_last_error().decode('utf-8', 'replace'))
-            raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+            raise_last_error()
         success = read_frame(self._frm, corres_file_base, linkage_file_base, 
             pb, targ_fb, frame_num)
         
         if not success and optv_last_error()[0] != 0:
             # Not a missing file: the frame did not fit in memory.
-            raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+            raise_last_error()
         
         return success
      

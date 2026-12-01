@@ -9,6 +9,7 @@ reading targets, correspondences, etc.
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include "tracking_frame_buf.h"
 #include "optv_mem.h"
 
@@ -59,6 +60,78 @@ int count_targets(char *file_base, int frame_num) {
     return num_targets;
 }
 
+/* How many records of at least min_chars each can be in the rest of a file. */
+#define MIN_TARGET_CHARS 15 /* 8 numbers of a digit, separated */
+#define MIN_PATH_CHARS 15
+static int room_for(FILE *file, int min_chars) {
+    long here = ftell(file), end;
+    
+    if (here < 0 || fseek(file, 0, SEEK_END) != 0) return INT_MAX;
+    end = ftell(file);
+    if (end < 0 || fseek(file, here, SEEK_SET) != 0) return INT_MAX;
+    return (end - here) / min_chars < INT_MAX - 1 ? 
+        (int) ((end - here) / min_chars) + 1 : INT_MAX;
+}
+
+/* read_targets(), see below, that makes room for the targets of camera `cam` in 
+   the frame `self`, unless it's NULL. */
+static int read_targets_into(target buffer[], frame *self, int cam, 
+    char* file_base, int frame_num) 
+{
+    FILE *FILEIN;
+    int	tix, num_targets, scanf_ok;
+    char filein[STR_MAX_LEN + 1];
+
+    target_file_name(filein, file_base, frame_num);
+    
+    FILEIN = fopen (filein, "r");
+    if (! FILEIN) {
+        printf("Can't open ascii file: %s\n", filein);
+        goto handle_error;
+    }
+
+    if (fscanf(FILEIN, "%d\n", &num_targets) != 1 || num_targets < 0) {
+        optv_set_error("Bad format for targets file: %s", filein);
+        printf("%s\n", optv_last_error());
+        goto handle_error;
+    }
+    /* Make room in the frame, unless the file can't hold as many as it says. */
+    if (self != NULL) {
+        if (num_targets > self->max_targets && 
+            num_targets > room_for(FILEIN, MIN_TARGET_CHARS)) 
+        {
+            optv_set_error("Bad format for targets file: %s. It is too short "
+                "for %d targets.", filein, num_targets);
+            printf("%s\n", optv_last_error());
+            goto handle_error;
+        }
+        if (!frame_ensure_capacity(self, num_targets)) goto handle_error;
+        buffer = self->targets[cam];
+    }
+    
+    for (tix = 0; tix < num_targets; tix++)	{
+	  scanf_ok = fscanf (FILEIN, "%d %lf %lf %d %d %d %d %d\n",
+		  &(buffer[tix].pnr),  &(buffer[tix].x),
+		  &(buffer[tix].y),    &(buffer[tix].n),
+		  &(buffer[tix].nx),   &(buffer[tix].ny),
+		  &(buffer[tix].sumg), &(buffer[tix].tnr) );
+      
+      if (scanf_ok != 8) {
+        optv_set_error("Bad format for targets file: %s. It should have %d "
+            "targets, number %d can't be read.", filein, num_targets, tix + 1);
+        printf("%s\n", optv_last_error());
+        goto handle_error;
+      }
+	}
+    
+    fclose (FILEIN);
+	return num_targets;
+
+handle_error:
+    if (FILEIN != NULL) fclose (FILEIN);
+    return -1;
+}
+
 /* Reads targets from a file. The number of targets is read from the first
  * line, then each line is one target.
  * 
@@ -75,41 +148,7 @@ int count_targets(char *file_base, int frame_num) {
 */
 
 int read_targets(target buffer[], char* file_base, int frame_num) {
-    FILE *FILEIN;
-    int	tix, num_targets, scanf_ok;
-    char filein[STR_MAX_LEN + 1];
-
-    target_file_name(filein, file_base, frame_num);
-    
-    FILEIN = fopen (filein, "r");
-    if (! FILEIN) {
-        printf("Can't open ascii file: %s\n", filein);
-        goto handle_error;
-    }
-
-    if (fscanf(FILEIN, "%d\n", &num_targets) != 1 || num_targets < 0) {
-        printf("Bad format for file: %s\n", filein);
-        goto handle_error;
-    }
-    for (tix = 0; tix < num_targets; tix++)	{
-	  scanf_ok = fscanf (FILEIN, "%d %lf %lf %d %d %d %d %d\n",
-		  &(buffer[tix].pnr),  &(buffer[tix].x),
-		  &(buffer[tix].y),    &(buffer[tix].n),
-		  &(buffer[tix].nx),   &(buffer[tix].ny),
-		  &(buffer[tix].sumg), &(buffer[tix].tnr) );
-      
-      if (scanf_ok != 8) {
-        printf("Bad format for file: %s\n", filein);
-        goto handle_error;
-      }
-	}
-    
-    fclose (FILEIN);
-	return num_targets;
-
-handle_error:
-    if (FILEIN != NULL) fclose (FILEIN);
-    return -1;
+    return read_targets_into(buffer, NULL, 0, file_base, frame_num);
 }
 
 /* Writes targets to a file. The number of targets is written to the first
@@ -252,6 +291,12 @@ void reset_links(P *self) {
     self->prio = PRIO_DEFAULT;
 }
 
+/* close_written() is fclose() that also fails if writing did. */
+static int close_written(FILE *file) {
+    int failed = ferror(file);
+    return (fclose(file) != 0 || failed) ? -1 : 0;
+}
+
 /* numbered_name() makes the name of a frame's file, e.g. rt_is.10001 
  * 
  * Returns:
@@ -260,35 +305,21 @@ void reset_links(P *self) {
 static int numbered_name(char out[STR_MAX_LEN + 1], char *base, int frame_num) {
     int len = snprintf(out, STR_MAX_LEN + 1, "%s.%d", base, frame_num);
     if (len >= 0 && len <= STR_MAX_LEN) return 1;
+    optv_set_error("File name too long: %s", base);
     printf("File name too long: %s\n", base);
     return 0;
 }
 
-/* Reads rt_is files. these files contain both the path info and the 
- * information on correspondence between targets on the different images.
- * Sets fields not in file to default values.
- * 
- * Arguments:
- * corres *cor_buf - a buffer of corres structs to fill in from the file.
- * P *path_buf - same for path info structures.
- * char* corres_file_base, *linkage_file_base - base names of the output
- *   correspondence and likage files respectively, to which a frame number
- *   is added. Without separator.
- * char *prio_file_base - for the linkage file with added 'prio' column.
- * int frame_num - number of frame to add to file_base. A value of 0 or less
- *   means that no frame number should be added. The '.' separator is added
- * between the name and the frame number.
- * 
- * Returns:
- * The number of points read for this frame. -1 on failure.
-*/
-int read_path_frame(corres *cor_buf, P *path_buf, \
+/* read_path_frame(), see below, that makes room for the particles in the frame 
+   `self`, unless it's NULL. */
+static int read_path_into(corres *cor_buf, P *path_buf, frame *self,
     char *corres_file_base, char *linkage_file_base, char *prio_file_base,
     int frame_num)
 {
-    FILE *filein, *linkagein = NULL, *prioin = NULL;
+    FILE *filein = NULL, *linkagein = NULL, *prioin = NULL;
     char fname[STR_MAX_LEN + 1];
-    int read_res = 0, targets = -1, alt_link = 0;
+    int read_res = 0, targets = -1, alt_link = 0, unused;
+    int header = 0, num_known;
     double discard; /* For position values that are to be read again from a 
                        differnt file. */
     
@@ -304,8 +335,12 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
         goto finalize;
     }
     
-    read_res = fscanf(filein, "%d\n", &read_res);
-    if (!read_res) goto finalize;
+    read_res = fscanf(filein, "%d\n", &header);
+    if (read_res == 0) {
+        optv_set_error("Bad format for particles file: %s", fname);
+        goto finalize;
+    }
+    if (read_res == EOF || feof(filein)) goto finalize; /* no particles */
     
     if (linkage_file_base != NULL) {
         if (!numbered_name(fname, linkage_file_base, frame_num)) goto finalize;
@@ -313,12 +348,15 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
         
         if (!linkagein) {
             /* Keeping the printf until we have proper logging. */
-            printf("Can't open linkage file: %s\n", fname);
+            optv_set_error("Can't open linkage file: %s", fname);
+            printf("%s\n", optv_last_error());
             goto finalize;
         }
     
-        read_res = fscanf(linkagein, "%d\n", &read_res);
-        if (!read_res) goto finalize;
+        if (fscanf(linkagein, "%d\n", &unused) != 1) {
+            optv_set_error("Bad format for linkage file: %s", fname);
+            goto finalize;
+        }
     }
     
     if (prio_file_base != NULL) {
@@ -327,22 +365,50 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
         
         if (!prioin) {
             /* Keeping the printf until we have proper logging. */
-            printf("Can't open prio file: %s\n", fname);
+            optv_set_error("Can't open prio file: %s", fname);
+            printf("%s\n", optv_last_error());
             goto finalize;
         }
     
-        read_res = fscanf(prioin, "%d\n", &read_res);
-        if (!read_res) goto finalize;
+        if (fscanf(prioin, "%d\n", &unused) != 1) {
+            optv_set_error("Bad format for prio file: %s", fname);
+            goto finalize;
+        }
+    }
+    
+    /* Make room for as many as the file says, if it can hold them. */
+    if (self != NULL) {
+        num_known = header;
+        if (header > self->max_targets) {
+            num_known = room_for(filein, MIN_PATH_CHARS);
+            if (header < num_known) num_known = header;
+        }
+        if (!frame_ensure_capacity(self, num_known)) goto finalize;
+        cor_buf = self->correspond;
+        path_buf = self->path_info;
     }
     
     targets = 0;
     do {
+        /* There may be more. */
+        if (self != NULL && targets >= self->max_targets) {
+            if (!frame_ensure_capacity(self, targets + targets/2 + 1) &&
+                !frame_ensure_capacity(self, targets + 1)) 
+            {
+                targets = -1;
+                break;
+            }
+            cor_buf = self->correspond + targets;
+            path_buf = self->path_info + targets;
+        }
+        
         if (linkagein != NULL) {
             read_res = fscanf(linkagein, "%d %d %lf %lf %lf\n",
 	            &(path_buf->prev), &(path_buf->next), &discard, &discard, &discard);
-            if (!read_res) {
-                printf("Error with linkage file format in: %s.%d\n",
-                    linkage_file_base, frame_num);
+            if (read_res != 5) {
+                optv_set_error("Error with linkage file format in: %s.%d, link "
+                    "of particle %d.", linkage_file_base, frame_num, targets + 1);
+                printf("%s\n", optv_last_error());
                 targets = -1;
                 break;
             }
@@ -354,11 +420,12 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
         
         if (prioin != NULL) {
             read_res = fscanf( prioin, "%d %d %lf %lf %lf %d\n",
-                &read_res, &read_res, &discard, &discard, &discard,
+                &unused, &unused, &discard, &discard, &discard,
                 &(path_buf->prio) );
-            if (!read_res) {
-                printf("Error with linkage file format in: %s.%d\n",
-                    linkage_file_base, frame_num);
+            if (read_res != 6) {
+                optv_set_error("Error with prio file format in: %s.%d, link "
+                    "of particle %d.", prio_file_base, frame_num, targets + 1);
+                printf("%s\n", optv_last_error());
                 targets = -1;
                 break;
             }
@@ -378,11 +445,14 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
         
         /* Rest of values: */
         read_res = fscanf(filein, "%d %lf %lf %lf %d %d %d %d\n",\
-            &read_res, &(path_buf->x[0]), &(path_buf->x[1]), &(path_buf->x[2]),
+            &unused, &(path_buf->x[0]), &(path_buf->x[1]), &(path_buf->x[2]),
             &(cor_buf->p[0]), &(cor_buf->p[1]), &(cor_buf->p[2]),
             &(cor_buf->p[3]) );
         
         if (read_res != 8) {
+            optv_set_error("Bad format for particles file: %s.%d, particle %d "
+                "can't be read.", corres_file_base, frame_num, targets + 1);
+            printf("%s\n", optv_last_error());
             targets = -1;
             break;
         }
@@ -398,6 +468,34 @@ finalize:
     if (linkagein != NULL) fclose(linkagein);
     if (prioin != NULL) fclose(prioin);
     return targets;
+}
+
+/* Reads rt_is files. these files contain both the path info and the 
+ * information on correspondence between targets on the different images.
+ * Sets fields not in file to default values.
+ * 
+ * Arguments:
+ * corres *cor_buf - a buffer of corres structs to fill in from the file.
+ * P *path_buf - same for path info structures.
+ * char* corres_file_base, *linkage_file_base - base names of the output
+ *   correspondence and likage files respectively, to which a frame number
+ *   is added. Without separator.
+ * char *prio_file_base - for the linkage file with added 'prio' column.
+ * int frame_num - number of frame to add to file_base. A value of 0 or less
+ *   means that no frame number should be added. The '.' separator is added
+ * between the name and the frame number.
+ * 
+ * Returns:
+ * The number of points read for this frame. -1 on failure, and if there are no
+ * points or no file. In case of failure, optv_last_error() says what is wrong
+ * with the file.
+*/
+int read_path_frame(corres *cor_buf, P *path_buf, \
+    char *corres_file_base, char *linkage_file_base, char *prio_file_base,
+    int frame_num)
+{
+    return read_path_into(cor_buf, path_buf, NULL, corres_file_base, 
+        linkage_file_base, prio_file_base, frame_num);
 }
 
 /* write_path_frame() writes the correspondence and linkage information for a
@@ -428,6 +526,7 @@ int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
     char corres_fname[STR_MAX_LEN + 1], linkage_fname[STR_MAX_LEN + 1];
     char prio_fname[STR_MAX_LEN + 1];
     int	pix, success = 0;
+    const char *bad_name = corres_fname;
 
     /* All names first, so that nothing is written if one is wrong. */
     if (!numbered_name(corres_fname, corres_file_base, frame_num) ||
@@ -444,6 +543,7 @@ int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
     linkage_file = fopen (linkage_fname, "w");
     if (linkage_file == NULL) {
         printf("Can't open file %s for writing\n", linkage_fname);
+        bad_name = linkage_fname;
         goto finalize;
     }
 
@@ -454,6 +554,7 @@ int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
         prio_file = fopen (prio_fname, "w");
         if (prio_file == NULL) {
             printf("Can't open file %s for writing\n", prio_fname);
+            bad_name = prio_fname;
             goto finalize;
         }
         fprintf(prio_file, "%d\n", num_parts);
@@ -477,10 +578,21 @@ int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
     success = 1;
 
 finalize:
-    if (corres_file != NULL) fclose(corres_file);
-    if (linkage_file != NULL) fclose(linkage_file);
-    if (prio_file != NULL) fclose(prio_file);
+    /* A full disk may be found out about only when closing. */
+    if (corres_file != NULL && close_written(corres_file) != 0) success = 0;
+    if (linkage_file != NULL && close_written(linkage_file) != 0) {
+        success = 0;
+        bad_name = linkage_fname;
+    }
+    if (prio_file != NULL && close_written(prio_file) != 0) {
+        success = 0;
+        bad_name = prio_fname;
+    }
     
+    if (!success)
+        optv_set_error("Can't write the results of frame %d to %s. Is there "
+            "such a folder, are you allowed to write there, and is there room "
+            "on the disk?", frame_num, bad_name);
     return success;
 }
 
@@ -523,7 +635,7 @@ int frame_init(frame *new_frame, int num_cams, int max_targets) {
     }
     if (!ok) {
         free_frame(new_frame);
-        optv_set_error("Out of memory allocating frame buffers for %d targets. "
+        optv_set_memory_error("Out of memory allocating frame buffers for %d targets. "
             "Reduce the number of targets per image.", max_targets);
         return 0;
     }
@@ -576,7 +688,7 @@ int frame_ensure_capacity(frame *self, int min_targets) {
     return 1;
 
 nomem:
-    optv_set_error("Out of memory growing the frame buffers to %d targets. "
+    optv_set_memory_error("Out of memory growing the frame buffers to %d targets. "
         "Reduce the number of targets per image.", min_targets);
     return 0;
 }
@@ -603,33 +715,6 @@ void free_frame(frame *self) {
     
     free(self->targets);
     self->targets = NULL;
-}
-
-/* count_path_records() counts the particle records in a correspondences file.
- * The count in the file's header is not used because read_path_frame() doesn't
- * use it either, it reads to the end of file.
- *
- * Returns:
- * an upper bound on the number of records read_path_frame() will write.
- */
-static int count_path_records(char *corres_file_base, int frame_num) {
-    char fname[STR_MAX_LEN + 1];
-    FILE *fp;
-    int c, in_word = 0;
-    long words = 0;
-    
-    snprintf(fname, sizeof(fname), "%s.%d", corres_file_base, frame_num);
-    if ((fp = fopen(fname, "r")) == NULL) return 0;
-    
-    while ((c = getc(fp)) != EOF) {
-        if (c == ' ' || (c >= '\t' && c <= '\r')) in_word = 0;
-        else if (!in_word) { in_word = 1; words++; }
-    }
-    fclose(fp);
-    
-    /* One header word, then 8 per record. A partial record is also written
-       to before it is rejected, and so is the first record of an empty file. */
-    return (int) (words / 8) + 1;
 }
 
 /* drop_dangling_numbers() makes sure that the particle numbers (tnr) of the
@@ -676,38 +761,41 @@ static void drop_dangling_numbers(frame *self, int frame_num) {
  *   between the name and the frame number.
  *
  * Returns:
- * True on success, false otherwise. In case of failure, the state of frame is
- * undefined.
+ * True on success, false otherwise. Also false if there are no particles or a
+ * file is missing. Then optv_last_error() is empty, and what there is was read.
  */
 int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
     char *prio_file_base, char **target_file_base,
     int frame_num)
 {
-    int cam, needed, count;
-    
-    /* Grow buffers if the files hold more than the frame was allocated for. */
-    needed = count_path_records(corres_file_base, frame_num);
-    for (cam = 0; cam < self->num_cams; cam++) {
-        count = count_targets(target_file_base[cam], frame_num);
-        if (count > needed) needed = count;
-    }
-    if (!frame_ensure_capacity(self, needed)) return 0;
-    
-    self->num_parts = read_path_frame(self->correspond, self->path_info,
-        corres_file_base, linkage_file_base, prio_file_base, frame_num);
-    if (self->num_parts == -1) return 0;
+    int cam, ok = 1;
     
     /* Prevent crashes by testing for initial allocation */
-    if (self->num_targets == 0) return 0;
+    if (self->num_targets == NULL) return 0;
+    self->num_parts = 0;
+    for (cam = 0; cam < self->num_cams; cam++) self->num_targets[cam] = 0;
+    optv_clear_error();
     
+    /* The buffers grow if the files hold more. */
+    self->num_parts = read_path_into(self->correspond, self->path_info, self,
+        corres_file_base, linkage_file_base, prio_file_base, frame_num);
+    if (optv_error_is_memory()) return 0;
+    if (self->num_parts == -1) ok = 0;
+    
+    /* Targets are read even if there are no particles. Otherwise those of the
+       frame read before into this one stay, are taken for this frame's, and in
+       the end written over its targets. */
     for (cam = 0; cam < self->num_cams; cam++) {
-        self->num_targets[cam] = read_targets(
-            self->targets[cam], target_file_base[cam], frame_num);
-        if (self->num_targets[cam] == -1) return 0;
+        self->num_targets[cam] = read_targets_into(self->targets[cam], self, 
+            cam, target_file_base[cam], frame_num);
+        if (self->num_targets[cam] == -1) {
+            self->num_targets[cam] = 0;
+            ok = 0;
+        }
     }
     
     drop_dangling_numbers(self, frame_num);
-    return 1;
+    return ok;
 }
 
 /* write_frame() writes all of the frame associated data: correspondnces,
@@ -743,7 +831,11 @@ int write_frame(frame *self, char *corres_file_base, char *linkage_file_base,
         status = write_targets(
             self->targets[cam], self->num_targets[cam], target_file_base[cam],
             frame_num);
-        if (status == 0) return 0;
+        if (status == 0) {
+            optv_set_warning("The targets of frame %d, camera %d can't be "
+                "written to %s.", frame_num, cam + 1, target_file_base[cam]);
+            return 0;
+        }
     }
     
     return 1;
@@ -761,15 +853,29 @@ int fb_read_frame_at_end(framebuf_base *self, int frame_num, int read_links) {
 
 /* fb_load_frame_at_end() is fb_read_frame_at_end() for tracking, where a frame
  * that is missing or has no particles is normal, but one that doesn't fit in
- * memory is not: the buffer then doesn't hold the data that was asked for.
+ * memory or can't be read is not: the buffer then doesn't hold the data that 
+ * was asked for, and would be written over it.
  *
  * Returns:
- * 0 if the frame did not fit in memory (optv_last_error() has the details), 
- * otherwise 1.
+ * 0 in these cases (optv_last_error() has the details), otherwise 1.
  */
 int fb_load_frame_at_end(framebuf_base *self, int frame_num, int read_links) {
     optv_clear_error();
     if (fb_read_frame_at_end(self, frame_num, read_links)) return 1;
+    return optv_last_error()[0] == '\0';
+}
+
+/* fb_save_frame_from_start() is fb_write_frame_from_start() for tracking, where
+ * the particles and links must be written. The targets may not be possible to
+ * write, e.g. with the images in a read-only folder.
+ *
+ * Returns:
+ * 0 if the particles and links were not written (optv_last_error() has the 
+ * details), otherwise 1.
+ */
+int fb_save_frame_from_start(framebuf_base *self, int frame_num) {
+    optv_clear_error();
+    if (fb_write_frame_from_start(self, frame_num)) return 1;
     return optv_last_error()[0] == '\0';
 }
 
@@ -791,7 +897,7 @@ int fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_targ
         free(new_buf->_vptr);
         new_buf->_ring_vec = NULL;
         new_buf->_vptr = NULL;
-        optv_set_error("Out of memory allocating the frame buffers.");
+        optv_set_memory_error("Out of memory allocating the frame buffers.");
         return 0;
     }
     new_buf->buf = new_buf->_ring_vec + buf_len;
@@ -801,7 +907,7 @@ int fb_base_init(framebuf_base *new_buf, int buf_len, int num_cams, int max_targ
         
         alloc_frame = (frame *) malloc(sizeof(frame));
         if (alloc_frame == NULL) 
-            optv_set_error("Out of memory allocating the frame buffers.");
+            optv_set_memory_error("Out of memory allocating the frame buffers.");
         ok = (alloc_frame != NULL && 
             frame_init(alloc_frame, num_cams, max_targets));
         if (!ok) {

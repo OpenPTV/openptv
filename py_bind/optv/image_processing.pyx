@@ -1,4 +1,6 @@
 from optv.parameters cimport ControlParams, control_par
+from optv.memory cimport (optv_clear_error, optv_error_is_memory, 
+    raise_last_error)
 import numpy as np
 cimport numpy as np
 from typing import Union
@@ -32,14 +34,14 @@ def preprocess_image(np.ndarray[ndim=2, dtype=np.uint8_t] input_img,
     numpy.ndarray representing the result image.
     '''
 
+    cdef np.ndarray result
+
     # check arrays dimensions
     if input_img.ndim != 2:
         raise TypeError("Input array must be two-dimensional")
     if (output_img is not None) and (input_img.shape[0] != output_img.shape[0] or
                          input_img.shape[1] != output_img.shape[1]):
         raise ValueError("Different shapes of input and output images.")
-    else:
-        output_img = np.empty_like(input_img)
     
     if filter_hp == 2:
         if filter_file == None or not isinstance(filter_file, str):
@@ -52,15 +54,20 @@ def preprocess_image(np.ndarray[ndim=2, dtype=np.uint8_t] input_img,
         raise ValueError("The image size is not that of the control parameters.")
     
     input_img = np.ascontiguousarray(input_img)
-    output_img = np.empty((input_img.shape[0], input_img.shape[1]), 
-        dtype=np.uint8)
+    result = np.empty((input_img.shape[0], input_img.shape[1]), dtype=np.uint8)
     
+    optv_clear_error()
     if (1 != prepare_image( < unsigned char *> input_img.data,
-                            < unsigned char *> output_img.data,
+                            < unsigned char *> result.data,
                             lowpass_dim,
                             filter_hp,
                             filter_file,
                             control._control_par)):
+        if optv_error_is_memory():
+            raise_last_error()
         raise Exception("prepare_image C function failed: "
                       + "failure of memory allocation or filter file reading")
-    return output_img              
+    if output_img is not None:
+        output_img[...] = result
+        return output_img
+    return result

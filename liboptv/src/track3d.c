@@ -182,32 +182,42 @@ int track3d_loop(tracking_run *run_info, int step) {
     run_info->nlinks = run_info->nlinks + count1;
 
     fb_next(fb);
-    fb_write_frame_from_start(fb, step);
+    if (!fb_save_frame_from_start(fb, step)) return 0;
     if (step < run_info->seq_par->last - 2) {
         if (!fb_load_frame_at_end(fb, step + 3, 0)) return 0;
     }
     return 1;
 }
 
+static double dist_sq(const double *a, double x, double y, double z) {
+    return (a[0]-x)*(a[0]-x) + (a[1]-y)*(a[1]-y) + (a[2]-z)*(a[2]-z);
+}
+
 // Returns the number of candidates found within a 3D box centered at pos. If
 // there are more than max_cands, those nearest to pos are taken.
 int find_candidates_in_3d(frame *frm, vec3d pos, double dx, double dy, double dz, int *indices, int max_cands) {
-    int i, k, far, count = 0;
-    for (i = 0; i < frm->num_parts; i++) {
-        if (fabs(frm->path_info[i].x[0] - pos[0]) < dx &&
-            fabs(frm->path_info[i].x[1] - pos[1]) < dy &&
-            fabs(frm->path_info[i].x[2] - pos[2]) < dz) {
-            if (count < max_cands) {
-                indices[count++] = i;
-            } else if (count > 0) {
-                /* No more room: keep the nearest. */
-                for (k = 1, far = 0; k < count; k++)
-                    if (vec_diff_norm(frm->path_info[indices[k]].x, pos) >
-                        vec_diff_norm(frm->path_info[indices[far]].x, pos)) far = k;
-                if (vec_diff_norm(frm->path_info[i].x, pos) <
-                    vec_diff_norm(frm->path_info[indices[far]].x, pos)) indices[far] = i;
-            }
+    int i, k, far, count = 0, num_parts = frm->num_parts;
+    const P *parts = frm->path_info;
+    const double x = pos[0], y = pos[1], z = pos[2];
+    double d;
+    
+    for (i = 0; i < num_parts; i++) {
+        if (!(fabs(parts[i].x[0] - x) < dx)) continue;
+        if (!(fabs(parts[i].x[1] - y) < dy)) continue;
+        if (!(fabs(parts[i].x[2] - z) < dz)) continue;
+        
+        if (count < max_cands) {
+            indices[count++] = i;
+            continue;
         }
+        
+        /* No more room: keep the nearest. */
+        if (count == 0) continue;
+        for (k = 1, far = 0; k < count; k++)
+            if (dist_sq(parts[indices[k]].x, x, y, z) >
+                dist_sq(parts[indices[far]].x, x, y, z)) far = k;
+        d = dist_sq(parts[i].x, x, y, z);
+        if (d < dist_sq(parts[indices[far]].x, x, y, z)) indices[far] = i;
     }
     return count;
 }

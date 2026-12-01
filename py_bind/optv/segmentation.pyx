@@ -22,7 +22,7 @@ DTYPE = np.uint8
 ctypedef np.uint8_t DTYPE_t  # Changed from int_t to uint8_t to match DTYPE
 
 from optv.parameters cimport TargetParams, ControlParams
-from optv.memory cimport optv_clear_error, optv_last_error
+from optv.memory cimport optv_clear_error, optv_last_error, raise_last_error
 from optv.tracking_framebuf cimport TargetArray
 
 def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, int cam, 
@@ -83,7 +83,7 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
         xmin, xmax, ymin, ymax, cparam._control_par, cam, &targs)
     
     if num_targs < 0:
-        raise MemoryError(optv_last_error().decode('utf-8', 'replace'))
+        raise_last_error()
     
     # Fit the memory size snugly and generate the Python return value.
     ret = <target *>realloc(targs, max(num_targs, 1) * sizeof(target))

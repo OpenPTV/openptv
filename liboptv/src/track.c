@@ -26,6 +26,7 @@
    [1] http://en.wikipedia.org/wiki/Gradian
  */
 
+#include "optv_mem.h"
 #include "tracking_run.h"
 #include "track.h"
 #include <stdlib.h>
@@ -242,13 +243,13 @@ void angle_acc(vec3d start, vec3d pred, vec3d cand, double *angle, double *acc)
  * int, the number of candidates found, between 0 - num_cands
  */
 
-int candsearch_nearest (target next[], int num_targets, double cent_x, double cent_y,
+static inline int candsearch_any (target next[], int num_targets, double cent_x, double cent_y,
                         double dl, double dr, double du, double dd, int p[], int num_cands,
                         control_par *cpar) {
 
     int j, j0, dj, k;
     int counter = 0;
-    double d, xmin, xmax, ymin, ymax;
+    double d, dx, dy, xmin, xmax, ymin, ymax, farthest = 1e20;
     double dist[TRACK_CANDS_MAX];
 
     xmin = cent_x - dl;  xmax = cent_x + dr;  ymin = cent_y - du;  ymax = cent_y + dd;
@@ -281,13 +282,16 @@ int candsearch_nearest (target next[], int num_targets, double cent_x, double ce
                 if (!(next[j].x > xmin && next[j].x < xmax \
                     && next[j].y > ymin && next[j].y < ymax)) continue;
 
-                d = sqrt ((cent_x-next[j].x)*(cent_x-next[j].x) + \
-                          (cent_y-next[j].y)*(cent_y-next[j].y));
+                dx = cent_x - next[j].x;
+                dy = cent_y - next[j].y;
+                d = sqrt (dx*dx + dy*dy);
+
+                if (d >= farthest) continue;
 
                 /* Insert in order of distance. Of targets equally far, only 
                    the first is taken. */
-                for (k = 0; k < num_cands && dist[k] < d; k++);
-                if (k == num_cands || dist[k] == d) continue;
+                for (k = 0; dist[k] < d; k++);
+                if (dist[k] == d) continue;
 
                 for (dj = num_cands - 1; dj > k; dj--) {
                     p[dj] = p[dj - 1];
@@ -295,12 +299,21 @@ int candsearch_nearest (target next[], int num_targets, double cent_x, double ce
                 }
                 p[k] = j;
                 dist[k] = d;
+                farthest = dist[num_cands - 1];
             }
 
             for (j = 0; j < num_cands; j++) if ( p[j] != PT_UNUSED ) counter++;
         }         /* if x is within the image boundaries */
     }     /* if y is within the image boundaries */
     return (counter);
+}
+
+int candsearch_nearest (target next[], int num_targets, double cent_x, double cent_y,
+                        double dl, double dr, double du, double dd, int p[], int num_cands,
+                        control_par *cpar) {
+    if (num_cands == MAX_CANDS) 
+        return candsearch_any(next, num_targets, cent_x, cent_y, dl, dr, du, dd, p, MAX_CANDS, cpar);
+    return candsearch_any(next, num_targets, cent_x, cent_y, dl, dr, du, dd, p, num_cands, cpar);
 }
 
 /* candsearch_in_pix() is candsearch_nearest() for MAX_CANDS (4) candidates. */
@@ -473,7 +486,7 @@ void searchquader(vec3d point, double xr[4], double xl[4], double yd[4], \
  * The number of distinct particles in the sorted array.
  */
 
-int sort_candidates(foundpix item[], int num_cams, int num_cands) {
+static inline int sort_candidates_any(foundpix item[], int num_cams, int num_cands) {
     int i,j,m, different;
     foundpix temp;
 
@@ -526,6 +539,13 @@ int sort_candidates(foundpix item[], int num_cams, int num_cands) {
 
     for (i = 0; i<num_cams*num_cands; ++i) if(item[i].freq != 0) different++;
     return different;
+}
+
+/* The usual number is known to the compiler, which makes it faster. */
+int sort_candidates(foundpix item[], int num_cams, int num_cands) {
+    if (num_cands == MAX_CANDS) 
+        return sort_candidates_any(item, num_cams, MAX_CANDS);
+    return sort_candidates_any(item, num_cams, num_cands);
 }
 
 /* sort_candidates_by_freq() is sort_candidates() for MAX_CANDS per camera. */
@@ -600,6 +620,11 @@ foundpix *sorted_candidates_in_volume(vec3d center, vec2d center_proj[],
     
     num_cams = frm->num_cams;
     points = (foundpix*) calloc(num_cams*track_cands + 1, sizeof(foundpix));
+    if (points == NULL) {
+        /* Not just "no candidates": the tracking loops ask about this. */
+        optv_set_memory_error("Out of memory allocating the list of candidates.");
+        return NULL;
+    }
     reset_foundpix_array(points, num_cams*track_cands, num_cams);
     
     /* Search limits in image space */
@@ -619,8 +644,6 @@ foundpix *sorted_candidates_in_volume(vec3d center, vec2d center_proj[],
     /* fill and sort candidate struct */
     num_cands = sort_candidates(points, num_cams, track_cands);
     if (num_cands > 0) {
-        points = (foundpix *) realloc(
-            points, (num_cands + 1)*sizeof(foundpix));
         points[num_cands].ftnr = TR_UNUSED;
         return points;
     } else {
@@ -801,6 +824,8 @@ int trackcorr_c_loop (tracking_run *run_info, int step) {
     vpar = run_info->vpar;
     cpar = run_info->cpar;
     curr_targets = fb->buf[1]->targets;
+
+    optv_clear_error();
 
     /* try to track correspondences from previous 0 - corp, variable h */
     orig_parts = fb->buf[1]->num_parts;
@@ -1027,6 +1052,8 @@ int trackcorr_c_loop (tracking_run *run_info, int step) {
         free(w);
     }     /* end of h-loop */
 
+    if (optv_error_is_memory()) return 0;
+
     /* sort decis and give preliminary "finaldecis"  */
     for (h = 0; h < fb->buf[1]->num_parts; h++) {
         curr_path_inf = &(fb->buf[1]->path_info[h]);
@@ -1076,14 +1103,15 @@ int trackcorr_c_loop (tracking_run *run_info, int step) {
     run_info->nlinks = run_info->nlinks + count1;
 
     fb_next(fb);
-    fb_write_frame_from_start(fb, step);
+    if (!fb_save_frame_from_start(fb, step)) return 0;
     if(step < run_info->seq_par->last - 2) {
         if (!fb_load_frame_at_end(fb, step + 3, 0)) return 0;
     }
     return 1;
 } /* end of sequence loop */
 
-void trackcorr_c_finish(tracking_run *run_info, int step)
+/* Returns: 1 on success, 0 if the results could not be written. */
+int trackcorr_c_finish(tracking_run *run_info, int step)
 {
     int range = run_info->seq_par->last - run_info->seq_par->first;
     double npart, nlinks;
@@ -1095,7 +1123,7 @@ void trackcorr_c_finish(tracking_run *run_info, int step)
             npart, nlinks, npart - nlinks);
 
     fb_next(run_info->fb);
-    fb_write_frame_from_start(run_info->fb, step);
+    return fb_save_frame_from_start(run_info->fb, step);
 }
 
 /*     track backwards 
@@ -1111,7 +1139,7 @@ double trackback_c (tracking_run *run_info)
     double angle, acc, dl;
     vec3d diff_pos, X[6];     /* 6 reference points used in the algorithm */
     vec2d n[4], v2[4];     // replaces xn,yn, x2[4], y2[4],
-    double rr, Ymin = 0, Ymax = 0;
+    double rr;
     double npart = 0, nlinks = 0;
     foundpix *w;
 
@@ -1146,6 +1174,7 @@ double trackback_c (tracking_run *run_info)
         // printf ("Time step: %d, seqnr: %d:\n",
         //         step - seq_par->first, step);
 
+        optv_clear_error();
         for (h = 0; h < fb->buf[1]->num_parts; h++) {
             curr_path_inf = &(fb->buf[1]->path_info[h]);
 
@@ -1215,7 +1244,7 @@ double trackback_c (tracking_run *run_info)
 
                         /* volume check */
                         if ( vpar->X_lay[0] < X[3][0] && X[3][0] < vpar->X_lay[1] &&
-                             Ymin < X[3][1] && X[3][1] < Ymax &&
+                             run_info->ymin < X[3][1] && X[3][1] < run_info->ymax &&
                              vpar->Zmin_lay[0] < X[3][2] && X[3][2] < vpar->Zmax_lay[1])
                         {in_volume = 1;}
 
@@ -1239,6 +1268,8 @@ double trackback_c (tracking_run *run_info)
                 }
             }             /* end of if old wasn't found try to create new particle position from rest */
         }         /* end of h-loop */
+
+        if (optv_error_is_memory()) return -1;
 
         for (h = 0; h < fb->buf[1]->num_parts; h++) {
             curr_path_inf = &(fb->buf[1]->path_info[h]);
@@ -1303,7 +1334,7 @@ double trackback_c (tracking_run *run_info)
         nlinks = nlinks + count1;
 
         fb_next(fb);
-        fb_write_frame_from_start(fb, step);
+        if (!fb_save_frame_from_start(fb, step)) return -1;
         if (step > seq_par->first + 2 && 
             !fb_load_frame_at_end(fb, step - 3, 1)) return -1;
     }     /* end of sequence loop */
@@ -1316,7 +1347,7 @@ double trackback_c (tracking_run *run_info)
             npart, nlinks, npart-nlinks);
 
     fb_next(fb);
-    fb_write_frame_from_start(fb, step);
+    if (!fb_save_frame_from_start(fb, step)) return -1;
 
     return nlinks;
 }
