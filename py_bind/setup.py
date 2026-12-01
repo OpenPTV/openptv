@@ -51,6 +51,10 @@ class BuildExt(build_ext):
         if not os.path.exists('./liboptv') or not glob.glob('./optv/*.c'):
             print('You must run setup.py prepare before building the extension', file=sys.stderr)
             raise Exception('You must run setup.py prepare before building the extension')
+        # The C files depend on the NumPy they were generated with, which may be
+        # of another environment (a source package, or wheels of other Pythons).
+        cythonize(['optv/*.pyx'], force=True, 
+            compiler_directives={'language_level': '3'})
         super().run()
 
 
