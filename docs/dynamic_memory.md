@@ -157,28 +157,65 @@ reading targets written from such an array used it as an index.
 Particle numbers of 10000 and more in linkage files used to be read 4 digits at
 a time. Backward tracking of such files failed, and overwrote them.
 
+## For users of earlier versions
+
+Python code works as before. Compared to 0.3.2 (`master`, 41f8b5b):
+
+* 5910 outputs of 500 random scenes (matching with 1-4 cameras, detection, 3D
+  positions, tracking with and without adding particles) are identical, except
+  for the corrections below.
+* The tests of 0.3.2 pass, except one value in `test_dumbbell`, which was wrong.
+  The test suite of pyptv gives the same results, file by file (240 tests).
+* CPU time relative to 0.3.2, in particular for few targets: detection 0.99-1.00,
+  matching 0.74-0.95, reading targets 1.02-1.06, tracking 1.02-1.04
+  (`trackcorr`) and 1.00-1.01 (`track3d`).
+
+Results that are different because they were wrong:
+
+* `dumbbell_target_func()` used scrambled coordinates if the array was not
+  contiguous, e.g. transposed.
+* `correspondences()` of a single camera returned x in place of y, and for 2 and
+  3 cameras the number returned was not the total.
+* `match_detection_to_ref()`: targets without a match were not initialized.
+* `trackback_c()` / `full_backward()` never added particles.
+* `track3d` with more than 4 particles in the search box, see above.
+* A frame without particles kept the targets of another frame, which were then
+  written over its targets file. It has its own targets now, so that particles
+  may be added to it.
+* `preprocess_image()` ignored `output_img`.
+
+What is an error now, and was silent or a crash: see "Checked input". Also, in
+tracking: results that can't be written, and files that are truncated or not in
+the right format. These were taken for empty, and written over.
+
+C code: `frame_init()`, `fb_init()` and `trackcorr_c_finish()` return whether
+they succeeded, `tr_new()` may return NULL, `match_counts` of `correspondences()`
+always has 4 elements. `MAX_TARGETS` and `MAXCAND` are still defined, and
+`find_candidate()` still stops at `MAXCAND`; `correspondences()` uses
+`find_all_candidates()`. The candidates in `correspond` are pointers, allocated
+by `match_pairs()`.
+
+## When memory runs out
+
+Allocations of the library were made to fail in turn (alone, and with all later
+ones), in matching, tracking, detection, calibration and reading files. All of
+them, or where there are thousands, a sample of 56 to 400 that includes the
+first 40. Each time an error is reported that says what to reduce and what memory the
+computer has, and no results are written. Python raises `MemoryError`.
+
 ## Known issues
 
-* A frame with no particles keeps the targets of the frame that previously
-  occupied its buffer slot, because `read_frame()` returns before reading
-  targets. Tracking can then search stale targets, **and writes them over the
-  targets file of the empty frame**. Same on `master`.
-* `trackback_c()` never adds particles: it compares against `Ymin = Ymax = 0`.
-  Same on `master`.
-* `dumbbell_target_func()` reads arrays that are not contiguous as if they were,
-  and so uses wrong coordinates. Its test expects the wrong result. Same on
-  `master`.
-* For a single camera, `correspondences()` returns x in place of y. Same on
-  `master`.
-* The budget does not count allocator overhead (three small allocations per
-  target and camera pair) or memory held by earlier results.
+* The budget does not count allocator overhead or memory held by earlier results.
 * **The run time of `correspondences()` is unbounded by default** and grows
-  steeply with the candidates per search, see the measurements below. Use
+  steeply with the candidates per search, see the measurements. Use
   `set_candidate_limit()` if there are many.
 * The search cannot be interrupted, and each growth of the clique buffer
   restarts it.
 * `track3d_loop()` compares every particle with every other, so its run time
   grows with the square of their number.
+* An empty frame counts as -1 particles in the averages printed by tracking and
+  in the header of its results file, as it always did.
+* If the disk fills up while a targets file is written, it is left incomplete.
 
 ## Limits that remain
 
