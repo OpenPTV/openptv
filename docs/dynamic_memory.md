@@ -79,41 +79,116 @@ limit bounds memory and run time, at the price of possibly losing matches:
 
 Run time grows steeply with the limit. Random scene, 4 x 20000 targets, about
 1900 candidates per search: 19 s for a limit of 10 or 20, 24 s for 50. Random
-points are a worst case, not a model of real data.
+points are a worst case, not a model of real data. `master` can be faster on
+them, because it stopped when its clique buffer was full and dropped the rest:
+4 x 1000 targets take 14 s here and 0.1 s there. 4 x 2000, with 193 candidates
+per search, end here with `MemoryError` at a budget of 8 GB, after 232 s, and
+there after 33 s with part of the matches.
+
+### Measurements at scale
+
+Simulated particles seen by 4 cameras of 1088 x 1088 pixels, exact detections
+with 0.1 pixel noise, search zone of 0.5 pixel, volume depth 20 mm of 94 mm
+width. Fraction of true particles found with all 4 cameras right:
+
+| Particles/pixel | Targets per camera | `master` | Here |
+|---|---|---|---|
+| 0.015 | 17,756 | 0.986 | 0.986 |
+| 0.020 | 23,675 | 0.803 | 0.986 |
+| 0.025 | 29,594 | 0.589 | 0.982 |
+| 0.040 | 47,350 | 0.322 | 0.972 |
+| 0.060 | 71,025 | 0.221 | 0.961 |
+| 0.090 | 106,537 | 0.136 | 0.938 |
+| 0.120 | 142,049 | 0.096, 27 s, 3.3 GB | 0.914, 20 s, 0.6 GB |
+
+`master` did not see targets after the first 20240 in its usage marks, read and
+wrote out of bounds there, and gave no message up to 0.04. Results here don't
+depend on the candidate limit, as no search has more than 65 candidates.
+
+Whole chain on an Apple M-series laptop core, 20 mm deep: 142,049 targets per
+camera match in 20 s (0.6 GB) and 5 steps track in 148 s (`trackcorr`) or 191 s
+(`track3d`), 0.5 GB. 2^18 = 262,144 on 1478 x 1478 pixels match in 44 s (1.1
+GB) and track in 497 s (0.9 GB).
+
+Deeper volumes and wider search zones have more candidates. 142,049 targets, 60
+mm deep:
+
+| Search zone | Candidate limit | Most candidates | Time | Memory | Found |
+|---|---|---|---|---|---|
+| 0.5 pixel | none | 151 | 117 s | 1.3 GB | 0.909 |
+| 0.5 pixel | 50 | 151 | 102 s | 0.9 GB | 0.802 |
+| 1 pixel | none | 255 | 650 s | 2.7 GB | 0.911 |
+| 1 pixel | 200 | 255 | 623 s | 2.7 GB | 0.911 |
+| 1 pixel | 50 | 255 | 100 s | 1.0 GB | 0.802 |
+
+## Candidates in tracking
+
+`trackcorr_c_loop` and `trackback_c` consider the 4 particles nearest to the
+predicted position in each camera, and `track3d_loop` the 4 nearest in space.
+Where the search region holds more particles than that, the right one may be
+left out. `optv.tracker.set_track_candidates(n)` (C: `set_track_candidates()`)
+changes the number, up to 64; `None` restores 4. More takes longer.
+
+`track3d_loop` used to take the *first* 4 particles in the search box by
+number, not the nearest. Fraction of true links found, from true
+correspondences, first step, displacements up to 8 pixels:
+
+| Particles/pixel | `trackcorr`, 4 | 8 | 16 | `track3d` before | nearest 4 |
+|---|---|---|---|---|---|
+| 0.005 | 1.000 | 1.000 | 1.000 | 0.962 | 0.983 |
+| 0.025 | 0.935 | 1.000 | 1.000 | 0.460 | 0.916 |
+| 0.040 | 0.780 | 0.986 | 1.000 | 0.294 | 0.876 |
+
+## Checked input
+
+Input that used to make the library read or write out of bounds is refused: in
+Python by `ValueError`, `IndexError` or `IOError`, in C by the return value.
+
+* Numbers of cameras other than 1 to 4, and lists or arrays whose lengths don't
+  agree (targets, flat coordinates, calibrations, parameters, images, points).
+* File names: up to 4095 bytes. Missing, empty or truncated files.
+* `pnr` out of range in `correspondences()`.
+* `tnr` that refers to a particle that doesn't exist, in a targets file: taken
+  as unmatched, with a message, since it may come from a filtered `rt_is` file.
+
+A new `TargetArray(n)` has `tnr` = -1. It used to be undefined, and a tracker
+reading targets written from such an array used it as an index.
+
+Particle numbers of 10000 and more in linkage files used to be read 4 digits at
+a time. Backward tracking of such files failed, and overwrote them.
 
 ## Known issues
 
-Open on this branch; resolve before merging.
-
 * A frame with no particles keeps the targets of the frame that previously
   occupied its buffer slot, because `read_frame()` returns before reading
-  targets. Tracking can then search stale targets. Same on `master`.
+  targets. Tracking can then search stale targets, **and writes them over the
+  targets file of the empty frame**. Same on `master`.
 * `trackback_c()` never adds particles: it compares against `Ymin = Ymax = 0`.
   Same on `master`.
-* The initial allocation in `frame_init()` / `tr_new()` is neither checked
-  against the budget nor checked for NULL.
+* `dumbbell_target_func()` reads arrays that are not contiguous as if they were,
+  and so uses wrong coordinates. Its test expects the wrong result. Same on
+  `master`.
+* For a single camera, `correspondences()` returns x in place of y. Same on
+  `master`.
 * The budget does not count allocator overhead (three small allocations per
   target and camera pair) or memory held by earlier results.
-* **Run time can be much longer than on `master`, and is unbounded by
-  default.** `master` stopped searching when its clique buffer was full and
-  dropped the rest. Random scene, 4 x 1000 targets: 0.1 s on `master` (with
-  overflow), 14 s here; 4 x 2000 targets: 33 s on `master` (with overflow and
-  dropped candidates), not finished after 150 s here. The time goes to
-  `four_camera_matching()`. Use `set_candidate_limit()` for dense scenes.
-* `TargetArray(n)` does not initialize its targets. After `correspondences()`
-  the `tnr` of targets that were not matched is undefined, unless it was set
-  before. Same on `master`.
+* **The run time of `correspondences()` is unbounded by default** and grows
+  steeply with the candidates per search, see the measurements below. Use
+  `set_candidate_limit()` if there are many.
 * The search cannot be interrupted, and each growth of the clique buffer
   restarts it.
+* `track3d_loop()` compares every particle with every other, so its run time
+  grows with the square of their number.
 
 ## Limits that remain
 
 Limits that are properties of the algorithm or file format, not of data size:
 
-* at most 4 cameras (`TR_MAX_CAMS`, `correspond *list[4][4]`),
-* `POSI` = 80 link candidates per particle (the best 80 are kept) and `MAX_CANDS` = 4 nearest
-  neighbours in tracking,
-* file names up to `STR_MAX_LEN` = 255 characters,
+* at most 4 cameras (`TR_MAX_CAMS`, `correspond *list[4][4]`), checked,
+* `POSI` = 80 link candidates per particle, the best 80 are kept,
+* 64 link candidates per camera (`TRACK_CANDS_MAX`), 4 unless set otherwise,
+* at most 3 layers of glass,
+* file names up to 4095 bytes,
 * image coordinates in segmentation are `short`: images up to 32767 pixels
   per side,
 * counts and indices are `int`: under about 2 billion targets.
