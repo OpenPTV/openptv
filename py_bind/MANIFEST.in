@@ -1,3 +1,5 @@
+include optv/*.pyx
+include optv/*.pxd
 include src/optv/*.pxd
 include src/optv/*.pyx
 include src/optv/*.h
