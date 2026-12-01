@@ -1046,6 +1046,181 @@ START_TEST(test_track_reports_memory_failure)
 }
 END_TEST
 
+/* Like test_find_candidate_large() in check_epi.c, for the tracking searches. */
+START_TEST(test_candsearch_large)
+{
+    enum { N = 24575 };
+    static target t[N];
+    int i, p[4], used = 0, rest = 0;
+    control_par *cpar = new_control_par(4);
+    cpar->imx = 1280; cpar->imy = 1024;
+    
+    for (i = 0; i < N; i++) { t[i].x = 500; t[i].y = 1 + i*0.04; t[i].tnr = i; }
+    for (i = 0; i < N; i++)
+        used += (candsearch_in_pix(t, N, 500, t[i].y, 1, 1, 0.01, 0.01, p, cpar) == 1
+            && p[0] == i);
+    
+    for (i = 0; i < N; i++) t[i].tnr = -1;
+    for (i = 0; i < N; i++)
+        rest += (candsearch_in_pix_rest(t, N, 500, t[i].y, 1, 1, 0.01, 0.01, p, cpar) == 1
+            && p[0] == i);
+    
+    fail_unless(used == N, "found %d of %d", used, N);
+    fail_unless(rest == N, "rest: found %d of %d", rest, N);
+    free_control_par(cpar);
+}
+END_TEST
+
+/* The search as it was when it could only look for 4 candidates. */
+static int candsearch_reference (target next[], int num_targets, double cent_x, double cent_y,
+                       double dl, double dr, double du, double dd, int p[4], control_par *cpar) {
+
+    int j, j0, dj;
+    int counter = 0, p1, p2, p3, p4;
+    double d, dmin = 1e20, xmin, xmax, ymin, ymax;
+    double d1, d2, d3, d4;
+
+    xmin = cent_x - dl;  xmax = cent_x + dr;  ymin = cent_y - du;  ymax = cent_y + dd;
+
+    if(xmin<0.0) xmin = 0.0;
+    if(xmax > cpar->imx)
+        xmax = cpar->imx;
+    if(ymin<0.0) ymin = 0.0;
+    if(ymax > cpar->imy)
+        ymax = cpar->imy;
+
+    for (j = 0; j<4; j++) ( p[j] = PT_UNUSED );
+    p1 = p2 = p3 = p4 = PT_UNUSED;
+    d1 = d2 = d3 = d4 = dmin;
+
+
+    if (cent_x >= 0.0 && cent_x <= cpar->imx ) {
+        if (cent_y >= 0.0 && cent_y <= cpar->imy ) {
+
+            /* binary search for the first target that isn't above the window */
+            for (j0 = 0, dj = num_targets; j0 < dj; ) {
+                j = j0 + (dj - j0)/2;
+                if (next[j].y < ymin) j0 = j + 1;
+                else dj = j;
+            }
+
+            for (j = j0; j<num_targets; j++) {           /* candidate search */
+                if (next[j].tnr != -1 ) {
+                    if (next[j].y > ymax ) break;                     /* finish search */
+                    if (next[j].x > xmin && next[j].x < xmax \
+                        && next[j].y > ymin && next[j].y < ymax) {
+                        d = sqrt ((cent_x-next[j].x)*(cent_x-next[j].x) + \
+                                  (cent_y-next[j].y)*(cent_y-next[j].y));
+
+                        if (d < dmin) {
+                            dmin = d;
+                        }
+
+                        if ( d < d1 ) {
+                            p4 = p3; p3 = p2; p2 = p1; p1 = j;
+                            d4 = d3; d3 = d2; d2 = d1; d1 = d;
+                        }
+                        else if ( d1 < d &&  d < d2 ) {
+                            p4 = p3; p3 = p2; p2 = j;
+                            d4 = d3; d3 = d2; d2 = d;
+                        }
+                        else if ( d2 < d && d < d3 ) {
+                            p4 = p3; p3 = j;
+                            d4 = d3; d3 = d;
+                        }
+                        else if ( d3 < d && d < d4 ) {
+                            p4 = j;
+                            d4 = d;
+                        }
+                    }
+                }
+            }
+
+            p[0] = p1;
+            p[1] = p2;
+            p[2] = p3;
+            p[3] = p4;
+
+            for (j = 0; j<4; j++) if ( p[j] != PT_UNUSED ) counter++;
+        }         /* if x is within the image boundaries */
+    }     /* if y is within the image boundaries */
+    return (counter);
+}
+
+/* Looking for 4, the default, finds exactly what it used to, also when several
+   targets are equally far (hence the integer coordinates). */
+START_TEST(test_candsearch_unchanged)
+{
+    enum { N = 60 };
+    target t[N];
+    int rep, i, j, p[4], ref[4], n, n_ref;
+    double cx, cy, tmp;
+    control_par *cpar = new_control_par(4);
+    cpar->imx = cpar->imy = 20;
+    
+    srand(3);
+    for (rep = 0; rep < 3000; rep++) {
+        for (i = 0; i < N; i++) {
+            t[i].x = rand() % 20; t[i].y = rand() % 20; 
+            t[i].tnr = rand() % 5 - 1;
+        }
+        for (i = 1; i < N; i++)
+            for (j = i; j > 0 && t[j-1].y > t[j].y; j--) {
+                tmp = t[j].y; t[j].y = t[j-1].y; t[j-1].y = tmp;
+            }
+        cx = rand() % 22 - 1; cy = rand() % 22 - 1;
+        n = candsearch_in_pix(t, N, cx, cy, 5, 6, 4, 7, p, cpar);
+        n_ref = candsearch_reference(t, N, cx, cy, 5, 6, 4, 7, ref, cpar);
+        fail_unless(n == n_ref);
+        for (i = 0; i < 4; i++) fail_unless(p[i] == ref[i]);
+    }
+    free_control_par(cpar);
+}
+END_TEST
+
+/* More than 4 nearest candidates can be asked for. */
+START_TEST(test_track_candidates)
+{
+    enum { N = 12 };
+    static target t[N];
+    int i, p[TRACK_CANDS_MAX];
+    control_par *cpar = new_control_par(4);
+    cpar->imx = cpar->imy = 100;
+    
+    for (i = 0; i < N; i++) { t[i].x = 50 + (N - i); t[i].y = 50; t[i].tnr = i; }
+    
+    fail_unless(get_track_candidates() == MAX_CANDS);
+    fail_unless(candsearch_nearest(t, N, 50, 50, 20, 20, 5, 5, p, 8, cpar) == 8);
+    for (i = 0; i < 8; i++) fail_unless(p[i] == N - 1 - i);
+    fail_unless(candsearch_nearest(t, N, 50, 50, 20, 20, 5, 5, p, 20, cpar) == N);
+    for (i = N; i < 20; i++) fail_unless(p[i] == PT_UNUSED);
+    
+    fail_unless(set_track_candidates(8) && get_track_candidates() == 8);
+    fail_unless(set_track_candidates(TRACK_CANDS_MAX));
+    fail_unless(!set_track_candidates(0));
+    fail_unless(!set_track_candidates(TRACK_CANDS_MAX + 1));
+    fail_unless(get_track_candidates() == TRACK_CANDS_MAX);
+    fail_unless(set_track_candidates(MAX_CANDS));
+    free_control_par(cpar);
+}
+END_TEST
+
+/* A particle that is the 6th of 8 in both cameras is recognized as the same. */
+START_TEST(test_sort_more_candidates)
+{
+    foundpix it[2*8];
+    int cam, i, n;
+    reset_foundpix_array(it, 16, 2);
+    for (cam = 0; cam < 2; cam++) for (i = 0; i < 8; i++) {
+        it[8*cam + i].ftnr = (i == 5) ? 77 : 100*cam + i;
+        it[8*cam + i].whichcam[cam] = 1;
+    }
+    n = sort_candidates(it, 2, 8);
+    fail_unless(n >= 1);
+    fail_unless(it[0].ftnr == 77 && it[0].freq == 2);
+}
+END_TEST
+
 Suite* track_suite(void) {
     Suite *s = suite_create ("track");
     TCase *tc = tcase_create ("particle addition and memory");
@@ -1075,6 +1250,10 @@ Suite* track_suite(void) {
 
     tc = tcase_create ("candsearch_in_pix_rest");
     tcase_add_test(tc, test_candsearch_in_pix_rest);
+    tcase_add_test(tc, test_candsearch_large);
+    tcase_add_test(tc, test_candsearch_unchanged);
+    tcase_add_test(tc, test_track_candidates);
+    tcase_add_test(tc, test_sort_more_candidates);
     suite_add_tcase (s, tc);
 
     tc = tcase_create ("candsearch_in_pix");

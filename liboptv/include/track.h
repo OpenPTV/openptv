@@ -16,11 +16,12 @@
 /* The buffer space required for this algorithm:
  
  MAX_CANDS is the max number of candidates sought in search volume for next
- link.
+ link, by default. set_track_candidates() changes it, up to TRACK_CANDS_MAX.
  */
 #define TR_BUFSPACE 4
 #define TR_MAX_CAMS 4
 #define MAX_CANDS 4         // max candidates, nearest neighbours
+#define TRACK_CANDS_MAX 64
 #define ADD_PART 3          // search region 3 pix around a particle
 
 typedef struct /* struct for what was found to corres */
@@ -34,6 +35,18 @@ int candsearch_in_pix(target  next[], int num_targets, double x, double y,
 int candsearch_in_pix_rest(target  next[], int num_targets, double x, double y,
     double dl, double dr, double du, double dd, int p[], control_par *cpar);
 int sort_candidates_by_freq (foundpix item[16], int num_cams);
+int candsearch_nearest(target next[], int num_targets, double x, double y,
+    double dl, double dr, double du, double dd, int p[], int num_cands,
+    control_par *cpar);
+int sort_candidates(foundpix item[], int num_cams, int num_cands);
+
+/* How many of the particles nearest to the predicted position are considered 
+   for a link, in each camera (trackcorr_c_loop, trackback_c) or in space 
+   (track3d_loop). The default is MAX_CANDS. Where the search region holds more
+   particles than that, the right one may be left out. Returns 0, changing 
+   nothing, unless the number is 1 to TRACK_CANDS_MAX. */
+int set_track_candidates(int num_cands);
+int get_track_candidates(void);
 void searchquader(vec3d point, double xr[4], double xl[4], double yd[4], \
     double yu[4], track_par *tpar, control_par *cpar, Calibration **cal);
 void predict(vec2d a, vec2d b, vec2d c);

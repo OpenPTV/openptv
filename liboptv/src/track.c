@@ -100,6 +100,16 @@ void copy_foundpix_array(foundpix *dest, foundpix *src, int arr_len,
     }
 }
 
+/* How many candidates are considered in each camera, see track.h */
+static int track_cands = MAX_CANDS;
+
+int set_track_candidates(int num_cands) {
+    if (num_cands < 1 || num_cands > TRACK_CANDS_MAX) return 0;
+    track_cands = num_cands;
+    return 1;
+}
+int get_track_candidates(void) { return track_cands; }
+
 /* register_closest_neighbs() finds candidates for continuing a particle's
  * path in the search volume, and registers their data in a foundpix array
  * that is later used by the tracking algorithm.
@@ -119,12 +129,12 @@ void register_closest_neighbs(target *targets, int num_targets, int cam,
                               double cent_x, double cent_y, double dl, double dr, double du, double dd,
                               foundpix *reg, control_par *cpar)
 {
-    int cand, all_cands[MAX_CANDS];
+    int cand, all_cands[TRACK_CANDS_MAX];
 
-    cand = candsearch_in_pix (targets, num_targets, cent_x, cent_y, dl, dr,
-                              du, dd, all_cands, cpar);
+    candsearch_nearest (targets, num_targets, cent_x, cent_y, dl, dr,
+                        du, dd, all_cands, track_cands, cpar);
 
-    for (cand = 0; cand < MAX_CANDS; cand++) {
+    for (cand = 0; cand < track_cands; cand++) {
         if(all_cands[cand] == -999) {
             reg[cand].ftnr = TR_UNUSED;
         } else {
@@ -215,7 +225,7 @@ void angle_acc(vec3d start, vec3d pred, vec3d cand, double *angle, double *acc)
 }
 
 
-/* candsearch_in_pix searches of four (4) near candidates in target list
+/* candsearch_nearest() searches for the nearest candidates in a target list
  * 
  * Arguments:
  * target next[] - array of targets (pointer, x,y, n, nx,ny, sumg, track ID),
@@ -224,20 +234,22 @@ void angle_acc(vec3d start, vec3d pred, vec3d cand, double *angle, double *acc)
  * double cent_x, cent_y - image coordinates of the position of a particle [pixel]
  * double dl, dr, du, dd - respectively the left, right, up, down distance to
  *   the search area borders from its center, [pixel]
- * int p[] - indices in ``next`` of the candidates found.
+ * int p[] - output, indices in ``next`` of the candidates found, nearest first.
+ * int num_cands - how many to look for, up to TRACK_CANDS_MAX.
  * control_par *cpar array of parameters (cpar->imx,imy are needed)
  * 
  * Returns:
- * int, the number of candidates found, between 0 - 3
+ * int, the number of candidates found, between 0 - num_cands
  */
 
-int candsearch_in_pix (target next[], int num_targets, double cent_x, double cent_y,
-                       double dl, double dr, double du, double dd, int p[4], control_par *cpar) {
+int candsearch_nearest (target next[], int num_targets, double cent_x, double cent_y,
+                        double dl, double dr, double du, double dd, int p[], int num_cands,
+                        control_par *cpar) {
 
-    int j, j0, dj;
-    int counter = 0, p1, p2, p3, p4;
-    double d, dmin = 1e20, xmin, xmax, ymin, ymax;
-    double d1, d2, d3, d4;
+    int j, j0, dj, k;
+    int counter = 0;
+    double d, xmin, xmax, ymin, ymax;
+    double dist[TRACK_CANDS_MAX];
 
     xmin = cent_x - dl;  xmax = cent_x + dr;  ymin = cent_y - du;  ymax = cent_y + dd;
 
@@ -248,63 +260,54 @@ int candsearch_in_pix (target next[], int num_targets, double cent_x, double cen
     if(ymax > cpar->imy)
         ymax = cpar->imy;
 
-    for (j = 0; j<4; j++) ( p[j] = PT_UNUSED );
-    p1 = p2 = p3 = p4 = PT_UNUSED;
-    d1 = d2 = d3 = d4 = dmin;
-
+    for (j = 0; j < num_cands; j++) {
+        p[j] = PT_UNUSED;
+        dist[j] = 1e20;
+    }
 
     if (cent_x >= 0.0 && cent_x <= cpar->imx ) {
         if (cent_y >= 0.0 && cent_y <= cpar->imy ) {
 
-            /* binarized search for start point of candidate search */
-            for (j0 = num_targets/2, dj = num_targets/4; dj>1; dj /= 2)
-            {
-                if (next[j0].y < ymin) j0 += dj;
-                else j0 -= dj;
+            /* binary search for the first target that isn't above the window */
+            for (j0 = 0, dj = num_targets; j0 < dj; ) {
+                j = j0 + (dj - j0)/2;
+                if (next[j].y < ymin) j0 = j + 1;
+                else dj = j;
             }
 
-            j0 -= 12;  if (j0 < 0) j0 = 0;             /* due to trunc */
             for (j = j0; j<num_targets; j++) {           /* candidate search */
-                if (next[j].tnr != TR_UNUSED ) {
-                    if (next[j].y > ymax ) break;                     /* finish search */
-                    if (next[j].x > xmin && next[j].x < xmax \
-                        && next[j].y > ymin && next[j].y < ymax) {
-                        d = sqrt ((cent_x-next[j].x)*(cent_x-next[j].x) + \
-                                  (cent_y-next[j].y)*(cent_y-next[j].y));
+                if (next[j].tnr == TR_UNUSED) continue;
+                if (next[j].y > ymax ) break;            /* finish search */
+                if (!(next[j].x > xmin && next[j].x < xmax \
+                    && next[j].y > ymin && next[j].y < ymax)) continue;
 
-                        if (d < dmin) {
-                            dmin = d;
-                        }
+                d = sqrt ((cent_x-next[j].x)*(cent_x-next[j].x) + \
+                          (cent_y-next[j].y)*(cent_y-next[j].y));
 
-                        if ( d < d1 ) {
-                            p4 = p3; p3 = p2; p2 = p1; p1 = j;
-                            d4 = d3; d3 = d2; d2 = d1; d1 = d;
-                        }
-                        else if ( d1 < d &&  d < d2 ) {
-                            p4 = p3; p3 = p2; p2 = j;
-                            d4 = d3; d3 = d2; d2 = d;
-                        }
-                        else if ( d2 < d && d < d3 ) {
-                            p4 = p3; p3 = j;
-                            d4 = d3; d3 = d;
-                        }
-                        else if ( d3 < d && d < d4 ) {
-                            p4 = j;
-                            d4 = d;
-                        }
-                    }
+                /* Insert in order of distance. Of targets equally far, only 
+                   the first is taken. */
+                for (k = 0; k < num_cands && dist[k] < d; k++);
+                if (k == num_cands || dist[k] == d) continue;
+
+                for (dj = num_cands - 1; dj > k; dj--) {
+                    p[dj] = p[dj - 1];
+                    dist[dj] = dist[dj - 1];
                 }
+                p[k] = j;
+                dist[k] = d;
             }
 
-            p[0] = p1;
-            p[1] = p2;
-            p[2] = p3;
-            p[3] = p4;
-
-            for (j = 0; j<4; j++) if ( p[j] != PT_UNUSED ) counter++;
+            for (j = 0; j < num_cands; j++) if ( p[j] != PT_UNUSED ) counter++;
         }         /* if x is within the image boundaries */
     }     /* if y is within the image boundaries */
     return (counter);
+}
+
+/* candsearch_in_pix() is candsearch_nearest() for MAX_CANDS (4) candidates. */
+int candsearch_in_pix (target next[], int num_targets, double cent_x, double cent_y,
+                       double dl, double dr, double du, double dd, int p[4], control_par *cpar) {
+    return candsearch_nearest(next, num_targets, cent_x, cent_y, dl, dr, du, dd, p,
+                              MAX_CANDS, cpar);
 }
 
 /* candsearch_in_pix_rest searches for a nearest candidate in unmatched target list	
@@ -345,14 +348,13 @@ int candsearch_in_pix_rest (target next[], int num_targets, double cent_x, doubl
     if (cent_x >= 0.0 && cent_x <= cpar->imx ) {	
         if (cent_y >= 0.0 && cent_y <= cpar->imy ) {	
 
-            /* binarized search for start point of candidate search */	
-            for (j0 = num_targets/2, dj = num_targets/4; dj>1; dj /= 2)	
-            {	
-                if (next[j0].y < ymin) j0 += dj;	
-                else j0 -= dj;	
-            }	
+            /* binary search for the first target that isn't above the window */
+            for (j0 = 0, dj = num_targets; j0 < dj; ) {
+                j = j0 + (dj - j0)/2;
+                if (next[j].y < ymin) j0 = j + 1;
+                else dj = j;
+            }
 
-            j0 -= 12;  if (j0 < 0) j0 = 0;             /* due to trunc */	
             for (j = j0; j<num_targets; j++) {           /* candidate search */	
                 if (next[j].tnr == TR_UNUSED ) {	
                     if (next[j].y > ymax ) break;                     /* finish search */	
@@ -457,12 +459,13 @@ void searchquader(vec3d point, double xr[4], double xl[4], double yd[4], \
     }
 }
 
-/* sort_candidates_by_freq() sorts (in place!) the list of candidates in 
+/* sort_candidates() sorts (in place!) the list of candidates in 
  * foundpix array by frequency of their appearance in all the cameras.
  *
  * Arguments:
- * foundpix item[] - as long as num_cam*MAX_CANDS candidates. Sorted in place!
+ * foundpix item[] - as long as num_cams*num_cands candidates. Sorted in place!
  * int num_cams - number of cameras in the experiment (typically 1-4)
+ * int num_cands - number of candidates per camera.
  * Returns the sorted array foundpix item[] and a pointer *counter to
  * an integer number of different candidates
  *
@@ -470,30 +473,30 @@ void searchquader(vec3d point, double xr[4], double xl[4], double yd[4], \
  * The number of distinct particles in the sorted array.
  */
 
-int sort_candidates_by_freq(foundpix item[], int num_cams) {
+int sort_candidates(foundpix item[], int num_cams, int num_cands) {
     int i,j,m, different;
     foundpix temp;
 
     different = 0;
 
     /* where what was found */
-    for (i = 0; i<num_cams*MAX_CANDS; i++)
+    for (i = 0; i<num_cams*num_cands; i++)
         for (j = 0; j<num_cams; j++)
-            for (m = 0; m<MAX_CANDS; m++)
-                if(item[i].ftnr == item[4*j+m].ftnr)
+            for (m = 0; m<num_cands; m++)
+                if(item[i].ftnr == item[num_cands*j+m].ftnr)
                 {
                     item[i].whichcam[j] = 1;
                 }
 
     /* how often was ftnr found */
-    for (i = 0; i<num_cams*MAX_CANDS; i++)
+    for (i = 0; i<num_cams*num_cands; i++)
         for (j = 0; j < num_cams; j++)
             if (item[i].whichcam[j] == 1 && item[i].ftnr != TR_UNUSED) {
                 item[i].freq++;
             }
 
     /* sort freq */
-    for (i = 1; i<num_cams*MAX_CANDS; ++i) for (j = num_cams*MAX_CANDS-1; j>=i; --j)
+    for (i = 1; i<num_cams*num_cands; ++i) for (j = num_cams*num_cands-1; j>=i; --j)
         {
             if ( item[j-1].freq < item[j].freq )
             {
@@ -502,8 +505,8 @@ int sort_candidates_by_freq(foundpix item[], int num_cams) {
         }
 
     /* prune the duplicates or those that are found only once */
-    for (i = 0; i<num_cams*MAX_CANDS; i++)
-        for (j = i+1; j<num_cams*MAX_CANDS; j++)
+    for (i = 0; i<num_cams*num_cands; i++)
+        for (j = i+1; j<num_cams*num_cands; j++)
         {
             if (item[i].ftnr == item[j].ftnr || item[j].freq <2)
             {
@@ -513,7 +516,7 @@ int sort_candidates_by_freq(foundpix item[], int num_cams) {
         }
 
     /* sort freq again on the clean dataset */
-    for (i = 1; i<num_cams*MAX_CANDS; ++i) for (j = num_cams*MAX_CANDS-1; j>=i; --j)
+    for (i = 1; i<num_cams*num_cands; ++i) for (j = num_cams*num_cands-1; j>=i; --j)
         {
             if ( item[j-1].freq < item[j].freq )
             {
@@ -521,8 +524,13 @@ int sort_candidates_by_freq(foundpix item[], int num_cams) {
             }
         }
 
-    for (i = 0; i<num_cams*MAX_CANDS; ++i) if(item[i].freq != 0) different++;
+    for (i = 0; i<num_cams*num_cands; ++i) if(item[i].freq != 0) different++;
     return different;
+}
+
+/* sort_candidates_by_freq() is sort_candidates() for MAX_CANDS per camera. */
+int sort_candidates_by_freq(foundpix item[], int num_cams) {
+    return sort_candidates(item, num_cams, MAX_CANDS);
 }
 
 /* sorts a float array a and an integer array b both of length n
@@ -591,8 +599,8 @@ foundpix *sorted_candidates_in_volume(vec3d center, vec2d center_proj[],
     int cam, num_cams, num_cands;
     
     num_cams = frm->num_cams;
-    points = (foundpix*) calloc(num_cams*MAX_CANDS, sizeof(foundpix));
-    reset_foundpix_array(points, num_cams*MAX_CANDS, num_cams);
+    points = (foundpix*) calloc(num_cams*track_cands + 1, sizeof(foundpix));
+    reset_foundpix_array(points, num_cams*track_cands, num_cams);
     
     /* Search limits in image space */
     searchquader(center, right, left, down, up, 
@@ -604,12 +612,12 @@ foundpix *sorted_candidates_in_volume(vec3d center, vec2d center_proj[],
             frm->num_targets[cam], cam, 
             center_proj[cam][0], center_proj[cam][1],
             left[cam], right[cam], up[cam], down[cam], 
-            &(points[cam*MAX_CANDS]), run->cpar
+            &(points[cam*track_cands]), run->cpar
         );
     }
 
     /* fill and sort candidate struct */
-    num_cands = sort_candidates_by_freq(points, num_cams);
+    num_cands = sort_candidates(points, num_cams, track_cands);
     if (num_cands > 0) {
         points = (foundpix *) realloc(
             points, (num_cands + 1)*sizeof(foundpix));
@@ -820,7 +828,8 @@ int trackcorr_c_loop (tracking_run *run_info, int step) {
         } else {
             vec_copy(X[2], X[1]);
             for (j = 0; j < fb->num_cams; j++) {
-                if (curr_corres->p[j] == CORRES_NONE) {
+                if (curr_corres->p[j] < 0 || 
+                    curr_corres->p[j] >= fb->buf[1]->num_targets[j]) {
                     point_to_pixel (v1[j], X[2], cal[j], cpar);
                 } else {
                     _ix = curr_corres->p[j];
@@ -1142,6 +1151,8 @@ double trackback_c (tracking_run *run_info)
 
             /* We try to find link only if the forward search failed to. */
             if ((curr_path_inf->next < 0) || (curr_path_inf->prev != -1)) continue;
+            /* links are from a file, possibly of other particles */
+            if (curr_path_inf->next >= fb->buf[0]->num_parts) continue;
 
             for (j = 0; j < 6; j++) vec_init(X[j]);
             curr_path_inf->inlist = 0;
@@ -1257,7 +1268,8 @@ double trackback_c (tracking_run *run_info)
                 }
 
                 /* old which link to prev has to be checked */
-                if ((ref_path_inf->prev != PREV_NONE) && \
+                if ((ref_path_inf->prev >= 0) && \
+                    (ref_path_inf->prev < fb->buf[3]->num_parts) && \
                     (ref_path_inf->next == NEXT_NONE) )
                 {
                     vec_copy(X[0], fb->buf[0]->path_info[curr_path_inf->next].x);

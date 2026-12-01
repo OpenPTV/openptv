@@ -170,17 +170,14 @@ int find_candidate (coord_2d *crd, target *pix, int num,
       return -1;
   }
     
-  /* binary search for start point of candidate search */
-  for (j0 = num/2, dj = num/4; dj > 1; dj /= 2) {
-      if (crd[j0].x < (xa - tol_band_width))
-          j0 += dj;
+  /* binary search for the first candidate that isn't left of the window */
+  for (j0 = 0, dj = num; j0 < dj; ) {
+      j = j0 + (dj - j0)/2;
+      if (crd[j].x < (xa - tol_band_width))
+          j0 = j + 1;
       else  
-          j0 -= dj;
+          dj = j;
   }
-      
-  /* due to truncation error we might shift to smaller x */
-  j0 -= 12;  
-  if (j0 < 0)  j0 = 0; 
 
   for (j = j0; j < num; j++) {  /* candidate search */
       	

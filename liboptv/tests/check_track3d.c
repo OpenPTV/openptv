@@ -292,6 +292,33 @@ START_TEST(track3d_test_burgers)
 END_TEST
 
 
+/* With more candidates than there is room for, the nearest are taken. It used
+   to be the first by particle number, so the right one could be left out. */
+START_TEST(test_candidates_in_3d_nearest)
+{
+    frame frm;
+    vec3d pos = {0, 0, 0};
+    double dist[8] = {5, 3, 7, 1, 6, 2, 8, 4};
+    int i, ind[8];
+    
+    frame_init(&frm, 1, 8);
+    frm.num_parts = 8;
+    for (i = 0; i < 8; i++) {
+        frm.path_info[i].x[0] = dist[i]; 
+        frm.path_info[i].x[1] = frm.path_info[i].x[2] = 0;
+    }
+    
+    fail_unless(find_candidates_in_3d(&frm, pos, 10, 10, 10, ind, 4) == 4);
+    for (i = 0; i < 4; i++) 
+        fail_unless(dist[ind[i]] <= 4, "took the one at distance %f", dist[ind[i]]);
+    
+    /* When there is room for all, they come by particle number, as ever. */
+    fail_unless(find_candidates_in_3d(&frm, pos, 4.5, 10, 10, ind, 4) == 4);
+    fail_unless(ind[0] == 1 && ind[1] == 3 && ind[2] == 5 && ind[3] == 7);
+    free_frame(&frm);
+}
+END_TEST
+
 Suite *track3d_suite(void)
 {
     Suite *s;
@@ -302,6 +329,7 @@ Suite *track3d_suite(void)
     /* Core test case */
     tc_core = tcase_create("core test");
     tcase_add_test(tc_core, test_track3d_no_add);
+    tcase_add_test(tc_core, test_candidates_in_3d_nearest);
     suite_add_tcase(s, tc_core);
 
     tc_core = tcase_create("test_cavity");

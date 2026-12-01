@@ -58,9 +58,9 @@ int track3d_loop(tracking_run *run_info, int step) {
     // frame *next = fb_get_frame(fb, 2);
     int i, d, k;
     int orig_parts = curr->num_parts;
-    int cand_indices[MAX_CANDS];
-    float decis[MAX_CANDS];
-    int linkdecis[MAX_CANDS];
+    int cand_indices[TRACK_CANDS_MAX];
+    float decis[TRACK_CANDS_MAX];
+    int linkdecis[TRACK_CANDS_MAX];
     vec3d predicted, vel;
     int nvel;
     int count1 = 0;  // Count of links established in level 1
@@ -78,7 +78,7 @@ int track3d_loop(tracking_run *run_info, int step) {
         P *prev_path_inf = &prev->path_info[prev_idx];
         for (d = 0; d < 3; d++)
             predicted[d] = 2 * curr_path_inf->x[d] - prev_path_inf->x[d];
-        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, MAX_CANDS);
+        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, get_track_candidates());
         for (k = 0; k < num_cands; k++) {
             float acc = 0.0;
             for (d = 0; d < 3; d++) {
@@ -122,7 +122,7 @@ int track3d_loop(tracking_run *run_info, int step) {
         for (d = 0; d < 3; d++) vel[d] /= nvel;
         for (d = 0; d < 3; d++)
             predicted[d] = curr_path_inf->x[d] + vel[d];
-        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, MAX_CANDS);
+        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, get_track_candidates());
         for (k = 0; k < num_cands; k++) {
             float acc = 0.0;
             for (d = 0; d < 3; d++) {
@@ -150,7 +150,7 @@ int track3d_loop(tracking_run *run_info, int step) {
         if (curr_path_inf->prev >= 0 || curr_path_inf->next >= 0) continue;
         for (d = 0; d < 3; d++)
             predicted[d] = curr_path_inf->x[d];
-        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, MAX_CANDS);
+        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, get_track_candidates());
         for (k = 0; k < num_cands; k++) {
             float acc = 0.0;
             for (d = 0; d < 3; d++) {
@@ -189,15 +189,23 @@ int track3d_loop(tracking_run *run_info, int step) {
     return 1;
 }
 
-// Returns the number of candidates found within a 3D box centered at pos
+// Returns the number of candidates found within a 3D box centered at pos. If
+// there are more than max_cands, those nearest to pos are taken.
 int find_candidates_in_3d(frame *frm, vec3d pos, double dx, double dy, double dz, int *indices, int max_cands) {
-    int i, count = 0;
+    int i, k, far, count = 0;
     for (i = 0; i < frm->num_parts; i++) {
         if (fabs(frm->path_info[i].x[0] - pos[0]) < dx &&
             fabs(frm->path_info[i].x[1] - pos[1]) < dy &&
             fabs(frm->path_info[i].x[2] - pos[2]) < dz) {
             if (count < max_cands) {
                 indices[count++] = i;
+            } else if (count > 0) {
+                /* No more room: keep the nearest. */
+                for (k = 1, far = 0; k < count; k++)
+                    if (vec_diff_norm(frm->path_info[indices[k]].x, pos) >
+                        vec_diff_norm(frm->path_info[indices[far]].x, pos)) far = k;
+                if (vec_diff_norm(frm->path_info[i].x, pos) <
+                    vec_diff_norm(frm->path_info[indices[far]].x, pos)) indices[far] = i;
             }
         }
     }

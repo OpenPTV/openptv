@@ -365,6 +365,39 @@ START_TEST(test_find_candidate_dense)
 }
 END_TEST
 
+/* Every candidate is found wherever its window starts. The binary search used
+   to overshoot by up to log2(num), of which only 12 were compensated. */
+START_TEST(test_find_candidate_large)
+{
+    enum { N = 24575 };
+    int i, found = 0;
+    static target pix[N];
+    static coord_2d crd[N];
+    candidate cand[8];
+    Calibration cal = {
+        {0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 
+            {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}},
+        {0.0, 0.0, 100.0}, {0.0, 0.0, 50.0}, {0., 0., 0., 0., 0., 1., 0.}};
+    volume_par vpar = {
+        {-250., 250.}, {-100., -100.}, {100., 100.}, 0.01, 0.01, 0.01, 0.01, 4e-5, 33
+    };
+    control_par *cpar = new_control_par(4);
+    cpar->imx = 1280; cpar->imy = 1024; cpar->pix_x = cpar->pix_y = 0.02;
+    
+    for (i = 0; i < N; i++) {
+        pix[i].pnr = crd[i].pnr = i; 
+        pix[i].n = 10; pix[i].nx = pix[i].ny = 3; pix[i].sumg = 100; 
+        crd[i].x = -10. + i*8e-4; crd[i].y = 0;
+    }
+    /* a window that holds target i only */
+    for (i = 0; i < N; i++)
+        found += (find_candidate(crd, pix, N, crd[i].x - 2e-4, 0, 
+            crd[i].x + 2e-4, 1e-9, 10, 3, 3, 100, cand, &vpar, cpar, &cal) == 1);
+    fail_unless(found == N, "found %d of %d", found, N);
+    free_control_par(cpar);
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("epi");
     
@@ -374,6 +407,7 @@ Suite* fb_suite(void) {
     tcase_add_test(tc, test_epi_mm);    
     tcase_add_test(tc, test_find_candidate);
     tcase_add_test(tc, test_find_candidate_dense);
+    tcase_add_test(tc, test_find_candidate_large);
     
     suite_add_tcase (s, tc);   
     return s;
