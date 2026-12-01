@@ -12,7 +12,8 @@ import unittest
 import numpy as np
 
 from optv.calibration import Calibration
-from optv.correspondences import MatchedCoords, correspondences
+from optv.correspondences import (MatchedCoords, correspondences,
+    candidate_stats, set_candidate_limit)
 from optv.image_processing import preprocess_image
 from optv.imgcoord import image_coordinates
 from optv.memory import set_memory_limit
@@ -200,6 +201,21 @@ class TestMatching(unittest.TestCase):
         finally:
             set_memory_limit(None)
         self.assertTrue(0 < errors < 8, errors)
+
+    def test_stats_of_a_failed_call(self):
+        """the statistics are of the last call, also if it failed at once"""
+        correspondences(*scene(4, 300))
+        self.assertEqual(candidate_stats()['searches'], 1800)
+        try:
+            set_candidate_limit(7)
+            set_memory_limit(1000)
+            with self.assertRaises(MemoryError):
+                correspondences(*scene(2, 50))
+        finally:
+            set_memory_limit(None)
+            set_candidate_limit(None)
+        self.assertEqual(candidate_stats()['searches'], 0)
+        self.assertEqual(candidate_stats()['limit'], 7)
 
     def test_inconsistent_input(self):
         targs, flat, cals, vpar, cpar = scene(4, 50)

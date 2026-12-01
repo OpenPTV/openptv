@@ -571,6 +571,12 @@ static int compare_grade(const void *a, const void *b) {
     return (c1->pnr > c2->pnr) - (c1->pnr < c2->pnr);
 }
 
+static void start_candidate_stats(void) {
+    memset(&cand_stats, 0, sizeof(cand_stats));
+    cand_stats.limit = candidate_limit;
+    optv_clear_warning();
+}
+
 static int compare_pnr(const void *a, const void *b) {
     const candidate *c1 = (const candidate *) a, *c2 = (const candidate *) b;
     return (c1->pnr > c2->pnr) - (c1->pnr < c2->pnr);
@@ -600,9 +606,7 @@ int match_pairs(correspond *list[4][4], coord_2d **corrected,
     candidate *cand;
     correspond *item;
     
-    memset(&cand_stats, 0, sizeof(cand_stats));
-    cand_stats.limit = candidate_limit;
-    optv_clear_warning();
+    start_candidate_stats();
     
     /* A target cannot have more candidates than there are targets in the
        other image, so this scratch space can never overflow. */
@@ -853,6 +857,9 @@ n_tupel *correspondences (frame *frm, coord_2d **corrected,
   int scratch_n, scratch_size, ok = 1;
   size_t fixed_bytes;
   int nmax = 0; /* largest number of targets in any camera */
+  
+  /* Now, so that those of the call before don't stay if this one fails early. */
+  start_candidate_stats();
   
   if (cpar->num_cams < 1 || cpar->num_cams > 4) {
       optv_set_error("Correspondences can be found for 1 to 4 cameras and "

@@ -1244,6 +1244,89 @@ START_TEST(test_sort_more_candidates)
 }
 END_TEST
 
+/* The Y limits of the volume are those that the cameras see, whatever was in the
+   memory before. They used to start from that, e.g. 0. */
+START_TEST(test_volume_y_limits)
+{
+    Calibration *calib[3];
+    tracking_run *run = big_scene(calib, 0, 0), *moved;
+    int cam;
+    
+    /* Cameras that see a volume that doesn't include Y = 0 */
+    for (cam = 0; cam < 3; cam++) calib[cam]->ext_par.y0 += 10000;
+    moved = tr_new(run->seq_par, run->tpar, run->vpar, run->cpar, 4, 10, 
+        "big_parts", "big_links", NULL, calib, 0.1);
+    fail_unless(moved != NULL);
+    fail_unless(fabs(moved->ymin - run->ymin - 10000) < 1e-6, "%f %f", 
+        moved->ymin, run->ymin);
+    fail_unless(fabs(moved->ymax - run->ymax - 10000) < 1e-6, "%f %f", 
+        moved->ymax, run->ymax);
+    big_scene_clean();
+}
+END_TEST
+
+/* All the frames of a run count together, as do those that grow. */
+START_TEST(test_frames_share_the_budget)
+{
+    frame a, b;
+    framebuf buf;
+    size_t one, before = optv_mem_reserved();
+    char *targ_base[2] = {"a", "b"};
+    
+    fail_unless(frame_init(&a, 2, 1000));
+    one = optv_mem_reserved() - before;
+    fail_unless(one >= 1000 * (2*sizeof(target) + sizeof(P) + sizeof(corres)));
+    
+    optv_set_memory_limit(before + one + one/2);
+    fail_unless(!frame_init(&b, 2, 1000));
+    fail_unless(optv_error_is_memory());
+    fail_unless(frame_ensure_capacity(&a, 1400));
+    fail_unless(!frame_ensure_capacity(&a, 1600));
+    fail_unless(a.max_targets == 1400);
+    free_frame(&a);
+    fail_unless(optv_mem_reserved() == before);
+    
+    fail_unless(!fb_init(&buf, 4, 2, 1000, "a", "b", NULL, targ_base));
+    fail_unless(optv_mem_reserved() == before);
+    optv_set_memory_limit(before + 4*one);
+    fail_unless(fb_init(&buf, 4, 2, 1000, "a", "b", NULL, targ_base));
+    fail_unless(optv_mem_reserved() == before + 4*one);
+    fb_free(&buf.base);
+    fail_unless(optv_mem_reserved() == before);
+    optv_set_memory_limit(0);
+}
+END_TEST
+
+/* Growing by half is only a try. If one more particle fits, there's no error. */
+START_TEST(test_add_particle_small_room)
+{
+    int inds[TR_MAX_CAMS][MAX_CANDS], cam;
+    vec3d pos = {1, 2, 3};
+    frame frm;
+    
+    for (cam = 0; cam < TR_MAX_CAMS; cam++) inds[cam][0] = PT_UNUSED;
+    fail_unless(frame_init(&frm, 2, 1000));
+    frm.num_parts = 1000;
+    optv_clear_error();
+    optv_set_memory_limit(optv_mem_reserved() + 
+        10 * (2*sizeof(target) + sizeof(P) + sizeof(corres)));
+    fail_unless(add_particle(&frm, pos, inds) == 1000);
+    fail_unless(!optv_error_is_memory(), "%s", optv_last_error());
+    
+    /* An error from before is not forgotten. */
+    optv_set_memory_error("earlier");
+    fail_unless(add_particle(&frm, pos, inds) == 1001);
+    fail_unless(optv_error_is_memory());
+    
+    optv_set_memory_limit(1);
+    optv_clear_error();
+    fail_unless(add_particle(&frm, pos, inds) == -1);
+    fail_unless(optv_error_is_memory());
+    optv_set_memory_limit(0);
+    free_frame(&frm);
+}
+END_TEST
+
 Suite* track_suite(void) {
     Suite *s = suite_create ("track");
     TCase *tc = tcase_create ("particle addition and memory");
@@ -1251,6 +1334,9 @@ Suite* track_suite(void) {
     tcase_add_test(tc, test_add_particle_capacity);
     tcase_add_test(tc, test_track_add_beyond_legacy_limit);
     tcase_add_test(tc, test_track_empty_frame);
+    tcase_add_test(tc, test_volume_y_limits);
+    tcase_add_test(tc, test_frames_share_the_budget);
+    tcase_add_test(tc, test_add_particle_small_room);
     tcase_add_test(tc, test_track_reports_memory_failure);
     suite_add_tcase (s, tc);
 

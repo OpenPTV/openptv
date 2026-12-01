@@ -460,6 +460,35 @@ START_TEST(test_read_frame_dangling_numbers)
 }
 END_TEST
 
+/* More particles than the file says, with room for them but not for growing by
+   half. */
+START_TEST(test_read_frame_small_room)
+{
+    frame in;
+    char *targ_base[1] = {"testing_fodder/small_c1."};
+    target t = {0, 1., 2., 3, 1, 1, 9, -1};
+    FILE *f;
+    int i;
+    
+    fail_unless((f = fopen("testing_fodder/rt_small.1", "w")) != NULL);
+    fprintf(f, "1\n");
+    for (i = 0; i < 1005; i++) fprintf(f, "%d 1. 2. 3. -1 -1 -1 -1\n", i + 1);
+    fclose(f);
+    fail_unless(write_targets(&t, 1, targ_base[0], 1));
+    
+    fail_unless(frame_init(&in, 1, 1000));
+    optv_set_memory_limit(optv_mem_reserved() + 
+        10 * (sizeof(target) + sizeof(P) + sizeof(corres)));
+    fail_unless(read_frame(&in, "testing_fodder/rt_small", NULL, NULL, targ_base, 
+        1), "%s", optv_last_error());
+    fail_unless(in.num_parts == 1005);
+    optv_set_memory_limit(0);
+    free_frame(&in);
+    remove("testing_fodder/rt_small.1");
+    remove("testing_fodder/small_c1.0001_targets");
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("Frame Buffer");
 
@@ -493,6 +522,7 @@ Suite* fb_suite(void) {
     tcase_add_test(tc_trwf, test_read_frame_more_records_than_header);
     tcase_add_test(tc_trwf, test_link_candidates_bounded);
     tcase_add_test(tc_trwf, test_large_link_numbers);
+    tcase_add_test(tc_trwf, test_read_frame_small_room);
     tcase_add_test(tc_trwf, test_read_frame_dangling_numbers);
     suite_add_tcase (s, tc_trwf);
 

@@ -487,7 +487,7 @@ START_TEST(test_correspondences_memory_budget)
     coord_2d **corrected;
     n_tupel *con;
     int match_counts[4];
-    size_t reserved_before = optv_mem_reserved();
+    size_t reserved_before;
     
     fail_if((cpar = read_control_par("testing_fodder/parameters/ptv.par"))== 0);
     fail_if((vpar = read_volume_par("testing_fodder/parameters/criteria.par"))==0);
@@ -496,6 +496,7 @@ START_TEST(test_correspondences_memory_budget)
     read_all_calibration(calib, cpar);
     frm = generate_test_set(calib, cpar, vpar);
     corrected = correct_frame(frm, calib, cpar, 0.0001);
+    reserved_before = optv_mem_reserved(); /* with that of the frame */
     
     optv_clear_error();
     optv_set_memory_limit(1000);
@@ -526,7 +527,7 @@ START_TEST(test_candidate_limit)
     correspond *full[4][4], *lim[4][4];
     int limit, c1, c2, i, j, k, better, kept, checked = 0;
     const candidate_stats *st = get_candidate_stats();
-    size_t reserved_before = optv_mem_reserved();
+    size_t reserved_before;
     
     fail_if((cpar = read_control_par("testing_fodder/parameters/ptv.par"))== 0);
     fail_if((vpar = read_volume_par("testing_fodder/parameters/criteria.par"))==0);
@@ -535,6 +536,7 @@ START_TEST(test_candidate_limit)
     read_all_calibration(calib, cpar);
     frm = generate_test_set(calib, cpar, vpar);
     corrected = correct_frame(frm, calib, cpar, 0.0001);
+    reserved_before = optv_mem_reserved(); /* with that of the frame */
     vpar->eps0 = 100.; /* everything is a candidate */
     
     /* Give targets different grades, else any choice is as good. */

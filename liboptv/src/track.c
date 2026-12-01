@@ -727,7 +727,7 @@ int assess_new_position(vec3d pos, vec2d targ_pos[],
  * this frame must be fetched again after the call.
  */
 int add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]) {
-    int num_parts, cam, _ix, new_size;
+    int num_parts, cam, _ix, new_size, had_error;
     P *ref_path_inf;
     corres *ref_corres;
     target **ref_targets;
@@ -741,8 +741,11 @@ int add_particle(frame *frm, vec3d pos, int cand_inds[][MAX_CANDS]) {
         if (num_parts == INT_MAX) return -1;
         new_size = (num_parts < INT_MAX/2) ? 
             num_parts + num_parts/2 + 1 : num_parts + 1;
-        if (!frame_ensure_capacity(frm, new_size) && 
-            !frame_ensure_capacity(frm, num_parts + 1)) return -1;
+        had_error = optv_error_is_memory();
+        if (!frame_ensure_capacity(frm, new_size)) {
+            if (!had_error) optv_clear_error(); /* that was only a try */
+            if (!frame_ensure_capacity(frm, num_parts + 1)) return -1;
+        }
     }
     
     ref_path_inf = &(frm->path_info[num_parts]);

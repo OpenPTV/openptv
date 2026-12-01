@@ -179,6 +179,79 @@ START_TEST(test_segmentation_budget)
 }
 END_TEST
 
+/* Pixel numbers beyond those of a short, in both directions. They used to wrap, 
+   so that pixels elsewhere, or outside of the image, were used. */
+START_TEST(test_large_image)
+{
+    int which, turn, n, imx, imy, x, y;
+    unsigned char *img;
+    target_par par = {5, {50, 50, 50, 50}, 1, 50, 1, 20, 1, 20, 1, 1};
+    control_par *cpar = new_control_par(1);
+    target *t;
+    
+    for (turn = 0; turn < 2; turn++) {
+        imx = turn ? 40 : 70000;
+        imy = turn ? 70000 : 40;
+        x = turn ? 10 : 69000;
+        y = turn ? 69000 : 2;
+        cpar->imx = imx; cpar->imy = imy;
+        img = (unsigned char *) calloc(imx*imy, 1);
+        img[y*imx + x] = img[y*imx + x + 1] = img[(y + 1)*imx + x] = 200;
+        
+        for (which = 0; which < 2; which++) {
+            n = which ? 
+                peak_fit_alloc(img, &par, 0, imx, 0, imy, cpar, 0, &t) :
+                targ_rec_alloc(img, &par, 0, imx, 0, imy, cpar, 0, &t);
+            fail_unless(n == 1, "%d targets in place of 1 (%d, %d)", n, turn, which);
+            fail_unless(t[0].n == 3 && t[0].nx == 2 && t[0].ny == 2);
+            fail_unless(t[0].x > x && t[0].x < x + 2, "x = %f", t[0].x);
+            fail_unless(t[0].y > y && t[0].y < y + 2, "y = %f", t[0].y);
+            free(t);
+        }
+        free(img);
+    }
+    free_control_par(cpar);
+}
+END_TEST
+
+/* The budget is of all that is held together: the image copy and labels, the 
+   peaks and the targets. */
+START_TEST(test_budget_is_of_the_total)
+{
+    int imx = 400, i, n, which;
+    unsigned char *img = (unsigned char *) calloc(imx*imx, 1);
+    target_par par = {5, {50, 50, 50, 50}, 1, 50, 1, 20, 1, 20, 1, 1};
+    control_par *cpar = new_control_par(1);
+    target *t;
+    size_t limit, needed, before = optv_mem_reserved();
+    
+    cpar->imx = cpar->imy = imx;
+    for (i = 0; i < imx*imx; i++) 
+        if ((i % imx) % 2 && (i / imx) % 2) img[i] = 200;
+    
+    for (which = 0; which < 2; which++) {
+        n = -1;
+        for (limit = 10000; n < 0 && limit < 100000000; limit += 20000) {
+            optv_set_memory_limit(before + limit);
+            n = which ? 
+                peak_fit_alloc(img, &par, 0, imx, 0, imx, cpar, 0, &t) :
+                targ_rec_alloc(img, &par, 0, imx, 0, imx, cpar, 0, &t);
+            fail_unless(optv_mem_reserved() == before);
+            if (n < 0) fail_unless(optv_error_is_memory());
+        }
+        fail_unless(n > 30000, "%d", n);
+        needed = n*sizeof(target) + imx*imx*(which ? sizeof(int) : 1) +
+            (which ? n*sizeof(peak) : 0);
+        fail_unless(limit >= needed, "%d accepted with %d of %d bytes", which,
+            (int) limit, (int) needed);
+        free(t);
+    }
+    optv_set_memory_limit(0);
+    free(img);
+    free_control_par(cpar);
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("Segmentation");
     
@@ -190,6 +263,8 @@ Suite* fb_suite(void) {
 
     tc = tcase_create ("Peak Fitting");
     tcase_add_test(tc, test_peak_fit);
+    tcase_add_test(tc, test_budget_is_of_the_total);
+    tcase_add_test(tc, test_large_image);
     suite_add_tcase (s, tc);
     
     

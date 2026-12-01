@@ -10,6 +10,8 @@ for all cameras, correspondence information and path links information.
 #include "vec_utils.h"
 
 #define POSI 80
+#include <stddef.h>
+
 #define STR_MAX_LEN 4351  /* SEQ_FNAME_MAX_LEN and room for a suffix */
 
 #define PT_UNUSED -999
@@ -73,6 +75,7 @@ typedef struct {
     int num_cams, max_targets;
     int num_parts; /* Number of 3D particles in the correspondence buffer */
     int *num_targets; /* Pointer to array of 2D particle counts per image. */
+    size_t reserved; /* bytes of the memory budget, given back by free_frame() */
 } frame;
 
 int frame_init(frame *new_frame, int num_cams, int max_targets);

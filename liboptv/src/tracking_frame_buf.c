@@ -392,11 +392,12 @@ static int read_path_into(corres *cor_buf, P *path_buf, frame *self,
     do {
         /* There may be more. */
         if (self != NULL && targets >= self->max_targets) {
-            if (!frame_ensure_capacity(self, targets + targets/2 + 1) &&
-                !frame_ensure_capacity(self, targets + 1)) 
-            {
-                targets = -1;
-                break;
+            if (!frame_ensure_capacity(self, targets + targets/2 + 1)) {
+                optv_clear_error(); /* that was only a try */
+                if (!frame_ensure_capacity(self, targets + 1)) {
+                    targets = -1;
+                    break;
+                }
             }
             cor_buf = self->correspond + targets;
             path_buf = self->path_info + targets;
@@ -606,6 +607,7 @@ finalize:
  */
 int frame_init(frame *new_frame, int num_cams, int max_targets) {
     int cam, ok;
+    size_t bytes;
     
     memset(new_frame, 0, sizeof(frame));
     if (num_cams < 1 || num_cams > 4 || max_targets < 0) {
@@ -613,11 +615,13 @@ int frame_init(frame *new_frame, int num_cams, int max_targets) {
         return 0;
     }
     if (max_targets == 0) max_targets = 1;
-    if (!optv_mem_check((size_t) max_targets * 
-            (num_cams * sizeof(target) + sizeof(P) + sizeof(corres)),
+    bytes = (size_t) max_targets * 
+        (num_cams * sizeof(target) + sizeof(P) + sizeof(corres));
+    if (!optv_mem_reserve(bytes,
             "the frame buffers", "Reduce the number of targets per image, or "
             "the number of frames kept in the tracking buffer."))
         return 0;
+    new_frame->reserved = bytes;
     
     new_frame->path_info = (P *) calloc(max_targets, sizeof(P));
     new_frame->correspond = (corres *) calloc(max_targets, sizeof(corres));
@@ -656,13 +660,14 @@ int frame_init(frame *new_frame, int num_cams, int max_targets) {
  */
 int frame_ensure_capacity(frame *self, int min_targets) {
     int cam, old = self->max_targets;
+    size_t more;
     void *tmp;
 
     if (min_targets <= old) return 1;
 
-    if (!optv_mem_check((size_t) (min_targets - old) * 
-            (self->num_cams * sizeof(target) + sizeof(P) + sizeof(corres)),
-            "the frame buffers", 
+    more = (size_t) (min_targets - old) * 
+        (self->num_cams * sizeof(target) + sizeof(P) + sizeof(corres));
+    if (!optv_mem_reserve(more, "the frame buffers", 
             "Reduce the number of targets per image, or the number of "
             "frames kept in the tracking buffer.")) 
         return 0;
@@ -685,9 +690,11 @@ int frame_ensure_capacity(frame *self, int min_targets) {
     memset(self->correspond + old, 0, (min_targets - old) * sizeof(corres));
 
     self->max_targets = min_targets;
+    self->reserved += more;
     return 1;
 
 nomem:
+    optv_mem_release(more);
     optv_set_memory_error("Out of memory growing the frame buffers to %d targets. "
         "Reduce the number of targets per image.", min_targets);
     return 0;
@@ -715,6 +722,9 @@ void free_frame(frame *self) {
     
     free(self->targets);
     self->targets = NULL;
+    
+    optv_mem_release(self->reserved);
+    self->reserved = 0;
 }
 
 /* drop_dangling_numbers() makes sure that the particle numbers (tnr) of the

@@ -179,6 +179,9 @@ Results that are different because they were wrong:
 * `match_detection_to_ref()`: targets without a match were not initialized.
 * `trackback_c()` / `full_backward()` never added particles.
 * `track3d` with more than 4 particles in the search box, see above.
+* Whether tracking adds a particle depended on what was in memory before: the Y
+  limits of the volume started from there.
+* Images wider or higher than 32767 pixels: pixel numbers wrapped.
 * A frame without particles kept the targets of another frame, which were then
   written over its targets file. It has its own targets now, so that particles
   may be added to it.
@@ -203,7 +206,17 @@ them, or where there are thousands, a sample of 56 to 400 that includes the
 first 40. Each time an error is reported that says what to reduce and what memory the
 computer has, and no results are written. Python raises `MemoryError`.
 
+## What is not checked
+
+C functions that write to a buffer of the caller can't know its size:
+`read_targets()`, `read_path_frame()`, `targ_rec()` and `peak_fit()`. Python
+doesn't have this problem. In C use `read_frame()`, `targ_rec_alloc()` and
+`peak_fit_alloc()`, or `count_targets()` before `read_targets()`.
+
 ## Known issues
+
+* `tr_new()` / `Tracker()` widens `X_lay` and the Z limits of the volume
+  parameters that it is given to what the cameras see, as it always did.
 
 * The budget does not count allocator overhead or memory held by earlier results.
 * **The run time of `correspondences()` is unbounded by default** and grows
@@ -222,12 +235,12 @@ computer has, and no results are written. Python raises `MemoryError`.
 Limits that are properties of the algorithm or file format, not of data size:
 
 * at most 4 cameras (`TR_MAX_CAMS`, `correspond *list[4][4]`), checked,
-* `POSI` = 80 link candidates per particle, the best 80 are kept,
+* `POSI` = 80 link candidates per particle. The best 80 are kept and only the
+  best one is used, so this does not change results,
 * 64 link candidates per camera (`TRACK_CANDS_MAX`), 4 unless set otherwise,
 * at most 3 layers of glass,
 * file names up to 4095 bytes,
-* image coordinates in segmentation are `short`: images up to 32767 pixels
-  per side,
+* images up to 2^31 - 1 pixels in all, checked,
 * counts and indices are `int`: under about 2 billion targets.
 
 The Cython extension modules each carry their own copy of the library. The

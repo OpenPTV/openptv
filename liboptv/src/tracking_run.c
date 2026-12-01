@@ -1,6 +1,7 @@
 /* Implement tracking-run class from tracking_run.c */
 
 #include <stdlib.h>
+#include <float.h>
 #include "tracking_run.h"
 #include "multimed.h"
 #include "optv_mem.h"
@@ -86,6 +87,9 @@ tracking_run *tr_new(sequence_par *seq_par, track_par *tpar,
     tr->lmax = vec_norm3d((tpar->dvxmin - tpar->dvxmax), \
                     (tpar->dvymin - tpar->dvymax), \
                     (tpar->dvzmin - tpar->dvzmax));
+    /* volumedimension() only widens the limits it is given. */
+    tr->ymin = DBL_MAX;
+    tr->ymax = -DBL_MAX;
     volumedimension(&(vpar->X_lay[1]), &(vpar->X_lay[0]), &(tr->ymax),
                     &(tr->ymin), &(vpar->Zmax_lay[1]), &(vpar->Zmin_lay[0]),
                     vpar, cpar, cal);
