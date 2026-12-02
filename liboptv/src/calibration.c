@@ -9,6 +9,20 @@
 #include "calibration.h"
 
 
+/* write_added() writes a value of the added parameters so that reading it gives
+   the same value. Values that 8 decimals hold exactly are written as they always
+   were, so that files of the old format stay the same; others with all digits.
+   read_ori()'s fscanf("%lf") reads both forms. */
+static void write_added(FILE *fp, double value, char after) {
+    char text[64];
+    
+    snprintf(text, sizeof(text), "%.8f", value);
+    if (strtod(text, NULL) != value)
+        snprintf(text, sizeof(text), "%.16e", value);
+    fputs(text, fp);
+    if (after != '\0') fputc(after, fp);
+}
+
 /* Write exterior and interior orientation, and - if available, parameters for
 *   distortion corrections.
 *
@@ -50,10 +64,14 @@ int write_ori (Exterior Ex, Interior interior, Glass glass, ap_52 ap,
         printf("Can't open ascii file: %s\n", add_file);
         goto finalize;
   }
-  /* Exponent notation: "%.8f" zeroed k3 ~ 1e-9 and cut k2 ~ 1e-6 to three
-     digits. read_ori's fscanf("%lf") reads both forms. */
-  fprintf (fp, "%.10e %.10e %.10e %.10e %.10e %.10e %.10e", ap.k1, ap.k2, ap.k3,
-    ap.p1, ap.p2, ap.scx, ap.she);
+  /* "%.8f" zeroed k3 ~ 1e-9 and cut k2 ~ 1e-6 to three digits. */
+  write_added(fp, ap.k1, ' ');
+  write_added(fp, ap.k2, ' ');
+  write_added(fp, ap.k3, ' ');
+  write_added(fp, ap.p1, ' ');
+  write_added(fp, ap.p2, ' ');
+  write_added(fp, ap.scx, ' ');
+  write_added(fp, ap.she, '\0');
   success = 1;
   
 finalize:

@@ -9,6 +9,7 @@
 */
 
 #include <check.h>
+#include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
@@ -157,6 +158,43 @@ START_TEST(test_rotation_angles)
 }
 END_TEST
 
+/* What a file holds is read back exactly, and files of the old format, which
+   held 8 decimals, are written back the same. */
+START_TEST(test_addpar_round_trip)
+{
+    Calibration *cal;
+    char ori_file[] = "testing_fodder/test_rt.ori";
+    char add_file[] = "testing_fodder/test_rt.addpar";
+    char text[256];
+    const char *old = "0.00000000 0.00000000 0.00000000 0.00000000 0.00000000 "
+        "1.00000000 0.00000000";
+    double odd = 1.0/3, tiny = 1.2345678901234567e-9;
+    FILE *f;
+    
+    /* An old file */
+    f = fopen(add_file, "w"); fputs(old, f); fclose(f);
+    fail_if((cal = read_calibration("testing_fodder/cal/cam1.tif.ori", add_file,
+        NULL)) == NULL);
+    fail_unless(write_calibration(cal, ori_file, add_file));
+    f = fopen(add_file, "r"); fail_unless(fgets(text, sizeof(text), f) != NULL); 
+    fclose(f);
+    fail_unless(strcmp(text, old) == 0, "wrote '%s'", text);
+    
+    /* Values that 8 decimals don't hold */
+    cal->added_par.k3 = tiny;
+    cal->added_par.p1 = odd;
+    fail_unless(write_calibration(cal, ori_file, add_file));
+    free(cal);
+    fail_if((cal = read_calibration(ori_file, add_file, NULL)) == NULL);
+    fail_unless(cal->added_par.k3 == tiny, "%.17g", cal->added_par.k3);
+    fail_unless(cal->added_par.p1 == odd, "%.17g", cal->added_par.p1);
+    fail_unless(cal->added_par.scx == 1.0);
+    free(cal);
+    remove(ori_file);
+    remove(add_file);
+}
+END_TEST
+
 Suite* ptv_suite(void) {
     Suite *s = suite_create ("PTV");
     TCase *tc;
@@ -168,6 +206,7 @@ Suite* ptv_suite(void) {
     tc = tcase_create ("Write orientation file");
     tcase_add_test(tc, test_write_ori);
     tcase_add_test(tc, test_write_addpar_precision);
+    tcase_add_test(tc, test_addpar_round_trip);
     suite_add_tcase (s, tc);
 
     tc = tcase_create ("Basic rotations");
