@@ -9,6 +9,7 @@
 #include <check.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "tracking_frame_buf.h"
 #include "optv_mem.h"
@@ -489,6 +490,73 @@ START_TEST(test_read_frame_small_room)
 }
 END_TEST
 
+/* The functions that are given the size of the buffer don't write past it, also
+   if the file holds more than expected; the old ones are kept for compatibility. */
+START_TEST(test_read_into_buffer_of_given_size)
+{
+    static target out[5], buf[8], *alloc;
+    static corres cor[8];
+    static P path[8];
+    frame frm;
+    int i;
+    char *targ_base[1] = {"testing_fodder/sized_c1."};
+    
+    for (i = 0; i < 5; i++) { out[i].pnr = i; out[i].x = i; out[i].tnr = -1; }
+    fail_unless(write_targets(out, 5, targ_base[0], 1));
+    
+    for (i = 0; i < 8; i++) buf[i].pnr = -77;
+    optv_clear_error();
+    fail_unless(read_targets_n(buf, 3, targ_base[0], 1) == -1);
+    fail_unless(strstr(optv_last_error(), "5 targets") != NULL, "%s", optv_last_error());
+    for (i = 3; i < 8; i++) fail_unless(buf[i].pnr == -77, "written at %d", i);
+    fail_unless(read_targets_n(buf, 5, targ_base[0], 1) == 5);
+    fail_unless(buf[4].pnr == 4 && buf[5].pnr == -77);
+    
+    fail_unless(read_targets_alloc(targ_base[0], 1, &alloc) == 5);
+    fail_unless(alloc[4].pnr == 4 && alloc[4].x == 4.);
+    free(alloc);
+    fail_unless(read_targets_alloc("testing_fodder/no_such_", 1, &alloc) == -1);
+    fail_unless(alloc == NULL);
+    
+    /* particles */
+    frame_init(&frm, 1, 5);
+    frm.num_parts = 5;
+    for (i = 0; i < 5; i++) { frm.path_info[i].prev = -1; frm.path_info[i].next = -2; }
+    fail_unless(write_frame(&frm, "testing_fodder/rt_sized", "testing_fodder/ptv_sized",
+        NULL, targ_base, 2));
+    for (i = 0; i < 8; i++) cor[i].nr = -77;
+    optv_clear_error();
+    fail_unless(read_path_frame_n(cor, path, 3, "testing_fodder/rt_sized", NULL, 
+        NULL, 2) == -1);
+    fail_unless(optv_last_error()[0] != 0);
+    for (i = 3; i < 8; i++) fail_unless(cor[i].nr == -77, "written at %d", i);
+    fail_unless(read_path_frame_n(cor, path, 5, "testing_fodder/rt_sized", NULL, 
+        NULL, 2) == 5);
+    fail_unless(cor[5].nr == -77);
+    free_frame(&frm);
+    
+    remove("testing_fodder/sized_c1.0001_targets");
+    remove("testing_fodder/sized_c1.0002_targets");
+    remove("testing_fodder/rt_sized.2");
+    remove("testing_fodder/ptv_sized.2");
+}
+END_TEST
+
+/* A header that promises more than the file can hold isn't believed. */
+START_TEST(test_read_alloc_false_header)
+{
+    target *alloc;
+    FILE *f = fopen("testing_fodder/false_c1.0001_targets", "w");
+    fprintf(f, "1000000000\n0 1. 2. 3 1 1 9 -1\n");
+    fclose(f);
+    fail_unless(read_targets_alloc("testing_fodder/false_c1.", 1, &alloc) == -1);
+    fail_unless(alloc == NULL);
+    fail_unless(strstr(optv_last_error(), "too short") != NULL, "%s", 
+        optv_last_error());
+    remove("testing_fodder/false_c1.0001_targets");
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("Frame Buffer");
 
@@ -522,6 +590,8 @@ Suite* fb_suite(void) {
     tcase_add_test(tc_trwf, test_read_frame_more_records_than_header);
     tcase_add_test(tc_trwf, test_link_candidates_bounded);
     tcase_add_test(tc_trwf, test_large_link_numbers);
+    tcase_add_test(tc_trwf, test_read_into_buffer_of_given_size);
+    tcase_add_test(tc_trwf, test_read_alloc_false_header);
     tcase_add_test(tc_trwf, test_read_frame_small_room);
     tcase_add_test(tc_trwf, test_read_frame_dangling_numbers);
     suite_add_tcase (s, tc_trwf);

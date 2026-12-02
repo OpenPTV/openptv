@@ -12,6 +12,17 @@ for all cameras, correspondence information and path links information.
 #define POSI 80
 #include <stddef.h>
 
+/* For functions that remain for compatibility, but have a safer replacement. */
+#ifndef OPTV_DEPRECATED
+#if defined(__GNUC__) || defined(__clang__)
+#define OPTV_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#elif defined(_MSC_VER)
+#define OPTV_DEPRECATED(msg) __declspec(deprecated(msg))
+#else
+#define OPTV_DEPRECATED(msg)
+#endif
+#endif
+
 #define STR_MAX_LEN 4351  /* SEQ_FNAME_MAX_LEN and room for a suffix */
 
 #define PT_UNUSED -999
@@ -27,7 +38,14 @@ target;
 
 int compare_targets(target *t1, target *t2);
 int count_targets(char *file_base, int frame_num);
+/* read_targets() can't know the size of the buffer: it writes as many targets 
+   as the file says. read_targets_n() is told it, read_targets_alloc() allocates. */
+OPTV_DEPRECATED("can't know the size of the buffer; use read_targets_n() or "
+    "read_targets_alloc()")
 int read_targets(target buffer[], char* file_base, int frame_num);
+int read_targets_n(target buffer[], int max_targets, char* file_base, 
+    int frame_num);
+int read_targets_alloc(char* file_base, int frame_num, target **targets);
 int write_targets(target buffer[], int num_targets, char* file_base, \
     int frame_num);
 
@@ -61,9 +79,16 @@ void register_link_candidate(P *self, fitness_t fitness, int cand);
 #define PRIO_DEFAULT 2 
 void reset_links(P *self);
 
+/* As read_targets(), read_path_frame() writes as many particles as the file
+   holds, read_path_frame_n() is told the room there is. read_frame() makes room. */
+OPTV_DEPRECATED("can't know the size of the buffers; use read_path_frame_n() "
+    "or read_frame()")
 int read_path_frame(corres *cor_buf, P *path_buf, \
     char *corres_file_base, char *linkage_file_base, 
     char *prio_file_base, int frame_num);
+int read_path_frame_n(corres *cor_buf, P *path_buf, int max_parts,
+    char *corres_file_base, char *linkage_file_base, char *prio_file_base,
+    int frame_num);
 int write_path_frame(corres *cor_buf, P *path_buf, int num_parts,\
     char *corres_file_base, char *linkage_file_base, 
     char *prio_file_base, int frame_num);

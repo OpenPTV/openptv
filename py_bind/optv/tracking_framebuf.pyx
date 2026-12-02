@@ -1,8 +1,7 @@
 # Implementation of the trackin_frame_buf minimal interface.
 
 from libc.stdlib cimport malloc, calloc, free
-from optv.memory cimport (optv_clear_error, optv_last_error, raise_last_error, 
-    optv_mem_check)
+from optv.memory cimport (optv_clear_error, optv_last_error, raise_last_error, optv_mem_check, optv_error_is_memory)
 cimport numpy as np
 import numpy as np
 np.import_array()
@@ -14,8 +13,7 @@ from optv.vec_utils cimport vec3d, vec_copy
 
 cdef extern from "optv/tracking_frame_buf.h":
     int count_targets(char* file_base, int frame_num)
-    int c_read_targets "read_targets" (target buffer[], \
-        char* file_base, int frame_num)
+    int read_targets_alloc(char* file_base, int frame_num, target **targets)
     int write_targets(target buffer[], int num_targets, char* file_base, \
         int frame_num)
     
@@ -226,8 +224,8 @@ def read_targets(basename, int frame_num):
     A TargetArray object pointing to the read array.
     """
     cdef:
-        int num_targets, file_count
-        target *tarr
+        int num_targets
+        target *tarr = NULL
         TargetArray ret = TargetArray()
         char* c_string
     
@@ -235,20 +233,13 @@ def read_targets(basename, int frame_num):
     py_byte_string = basename.encode('UTF-8')
     c_string = py_byte_string
     
-    # Allocate according to the file header, so there is no fixed limit.
-    file_count = count_targets(c_string, frame_num)
+    # Read in one go: the file is not opened a second time, when it may have
+    # changed, as it was when its size was read first.
     optv_clear_error()
-    if file_count > 0 and not optv_mem_check(
-            <size_t> file_count * sizeof(target), b"the targets array", 
-            b"Reduce the number of targets in the file."):
-        raise_last_error()
-    tarr = <target *>malloc((file_count if file_count > 0 else 1) * sizeof(target))
-    if tarr == NULL:
-        raise MemoryError("Cannot allocate targets array")
-    
-    num_targets = c_read_targets(tarr, c_string, frame_num)
+    num_targets = read_targets_alloc(c_string, frame_num, &tarr)
     if num_targets < 0:
-        free(tarr)
+        if optv_last_error()[0] != 0 and optv_error_is_memory():
+            raise_last_error()
         raise IOError("Can't read the targets file of frame %d from %s" 
             % (frame_num, basename))
     ret.set(tarr, num_targets, 1)

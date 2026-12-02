@@ -177,6 +177,7 @@ Results that are different because they were wrong:
 * `correspondences()` of a single camera returned x in place of y, and for 2 and
   3 cameras the number returned was not the total.
 * `match_detection_to_ref()`: targets without a match were not initialized.
+* `read_targets()` in Python, see "Buffers of the caller".
 * `trackback_c()` / `full_backward()` never added particles.
 * `track3d` with more than 4 particles in the search box, see above.
 * Whether tracking adds a particle depended on what was in memory before: the Y
@@ -206,12 +207,31 @@ them, or where there are thousands, a sample of 56 to 400 that includes the
 first 40. Each time an error is reported that says what to reduce and what memory the
 computer has, and no results are written. Python raises `MemoryError`.
 
-## What is not checked
+## Buffers of the caller
 
-C functions that write to a buffer of the caller can't know its size:
-`read_targets()`, `read_path_frame()`, `targ_rec()` and `peak_fit()`. Python
-doesn't have this problem. In C use `read_frame()`, `targ_rec_alloc()` and
-`peak_fit_alloc()`, or `count_targets()` before `read_targets()`.
+In C, a function given a pointer to a buffer can't find out how big the buffer
+is. Four functions write into one as much as they find, so a buffer that is too
+small is overwritten past its end: `read_targets()`, `read_path_frame()`,
+`targ_rec()` and `peak_fit()`. They remain for compatibility, and are marked
+deprecated, so that compilers warn where they are used. Their replacements:
+
+| Instead of | Told the size of the buffer | Allocates the right size |
+|---|---|---|
+| `read_targets()` | `read_targets_n()` | `read_targets_alloc()` |
+| `read_path_frame()` | `read_path_frame_n()` | `read_frame()` |
+| `targ_rec()` | `targ_rec_n()` | `targ_rec_alloc()` |
+| `peak_fit()` | `peak_fit_n()` | `peak_fit_alloc()` |
+
+When there is more than room for, the `_n` functions write nothing past the end
+of the buffer and return -1, with `optv_last_error()` saying so. The library uses
+none of the old ones, and neither does Python.
+
+`read_targets()` in Python used to read the number of targets first, allocate,
+and then read the file again. If the file changed in between, e.g. written by
+another process, the targets were written past the end of the array. It reads
+the file once now.
+
+`find_candidate()` needs room for `MAXCAND` candidates, as it always did.
 
 ## Known issues
 

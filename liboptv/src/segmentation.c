@@ -83,20 +83,33 @@ static int grow_waitlist(targpix **wl, int *cap, size_t *held) {
 
 static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin, 
     int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
-    target **pix_p, int *cap_p, size_t *held);
+    target **pix_p, int *cap_p, int fixed, size_t *held);
 static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin, 
     int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
-    target **pix_p, int *cap_p, size_t *held);
+    target **pix_p, int *cap_p, int fixed, size_t *held);
 
-/* Legacy interfaces: the caller owns a fixed buffer of unknown size, so it 
-   cannot be grown. */
+/* Legacy interfaces: the caller owns a buffer of unknown size, which is not
+   grown and can't be checked. */
 int targ_rec (unsigned char *img, target_par *targ_par, int xmin, 
     int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
 {
     int cap = INT_MAX, n;
     size_t held = 0;
     n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
-        &pix, &cap, &held);
+        &pix, &cap, 1, &held);
+    optv_mem_release(held);
+    return n;
+}
+
+/* targ_rec_n() is targ_rec() into a buffer of room for max_targets. If there are more,
+   nothing is written beyond and it returns -1, with optv_last_error() saying so. */
+int targ_rec_n (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[], int max_targets)
+{
+    int cap = max_targets, n;
+    size_t held = 0;
+    n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap, 1, &held);
     optv_mem_release(held);
     return n;
 }
@@ -107,7 +120,20 @@ int peak_fit (unsigned char *img, target_par *targ_par, int xmin, int xmax,
     int cap = INT_MAX, n;
     size_t held = 0;
     n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
-        &pix, &cap, &held);
+        &pix, &cap, 1, &held);
+    optv_mem_release(held);
+    return n;
+}
+
+/* peak_fit_n() is peak_fit() into a buffer of room for max_targets. If there are more,
+   nothing is written beyond and it returns -1, with optv_last_error() saying so. */
+int peak_fit_n (unsigned char *img, target_par *targ_par, int xmin, int xmax, 
+    int ymin, int ymax, control_par *cpar, int num_cam, target pix[], int max_targets)
+{
+    int cap = max_targets, n;
+    size_t held = 0;
+    n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap, 1, &held);
     optv_mem_release(held);
     return n;
 }
@@ -129,7 +155,7 @@ int targ_rec_alloc (unsigned char *img, target_par *targ_par, int xmin,
     size_t held = 0;
     *pix = NULL;
     n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
-        pix, &cap, &held);
+        pix, &cap, 0, &held);
     optv_mem_release(held);
     if (n < 0) { free(*pix); *pix = NULL; }
     return n;
@@ -144,7 +170,7 @@ int peak_fit_alloc (unsigned char *img, target_par *targ_par, int xmin,
     size_t held = 0;
     *pix = NULL;
     n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
-        pix, &cap, &held);
+        pix, &cap, 0, &held);
     optv_mem_release(held);
     if (n < 0) { free(*pix); *pix = NULL; }
     return n;
@@ -174,7 +200,7 @@ Returns:
 
 static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin, 
     int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
-    target **pix_p, int *cap_p, size_t *held)
+    target **pix_p, int *cap_p, int fixed, size_t *held)
 {
     target *pix = *pix_p;
     register int  i, j, m;
@@ -340,6 +366,11 @@ static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin,
                && (sumg > targ_par->sumg_min) )
               {
                     if (n_targets >= *cap_p) {
+                        if (fixed) {
+                            optv_set_error("More targets than there is room for %d.", *cap_p);
+                            free(img0); free(waitlist);
+                            return -1;
+                        }
                         if (!grow_targets(pix_p, cap_p, n_targets + 1, held)) {
                             free(img0);
                             free(waitlist);
@@ -374,6 +405,10 @@ static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin,
     /* protect pix from zero memory */
     if (n_targets < 1){
         if (*cap_p < 1) {
+            if (fixed) {
+                optv_set_error("More targets than there is room for %d.", *cap_p);
+                return -1;
+            }
             if (!grow_targets(pix_p, cap_p, 1, held)) return -1;
             pix = *pix_p;
         }
@@ -418,7 +453,7 @@ Returns:
 
 static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin, 
     int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
-    target **pix_p, int *cap_p, size_t *held)
+    target **pix_p, int *cap_p, int fixed, size_t *held)
 {
     target *pix = *pix_p;
     int imx, imy; /* save dereferencing of same in cpar */
@@ -712,6 +747,12 @@ static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin,
           sumg = peaks[i].sumg;
 
           if (n_target >= *cap_p) {
+              if (fixed) {
+                  optv_set_error("More targets than there is room for %d.", *cap_p);
+                  free(label_img); free(waitlist);
+                  free(peaks);
+                  return -1;
+              }
               if (!grow_targets(pix_p, cap_p, n_target + 1, held)) {
                   free(label_img); free(peaks); free(waitlist);
                   return -1;

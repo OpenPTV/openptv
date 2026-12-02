@@ -73,10 +73,11 @@ static int room_for(FILE *file, int min_chars) {
         (int) ((end - here) / min_chars) + 1 : INT_MAX;
 }
 
-/* read_targets(), see below, that makes room for the targets of camera `cam` in 
-   the frame `self`, unless it's NULL. */
-static int read_targets_into(target buffer[], frame *self, int cam, 
-    char* file_base, int frame_num) 
+/* read_targets(), see below, into one of three places: a buffer of room for
+   max_targets, camera `cam` of the frame `self`, made room in, or an array that it
+   allocates and returns in *alloc. Unused ones are NULL. */
+static int read_targets_into(target buffer[], int max_targets, frame *self, 
+    int cam, target **alloc, char* file_base, int frame_num) 
 {
     FILE *FILEIN;
     int	tix, num_targets, scanf_ok;
@@ -95,9 +96,9 @@ static int read_targets_into(target buffer[], frame *self, int cam,
         printf("%s\n", optv_last_error());
         goto handle_error;
     }
-    /* Make room in the frame, unless the file can't hold as many as it says. */
-    if (self != NULL) {
-        if (num_targets > self->max_targets && 
+    /* Make room, unless the file can't hold as many as it says. */
+    if (self != NULL || alloc != NULL) {
+        if ((self == NULL || num_targets > self->max_targets) && 
             num_targets > room_for(FILEIN, MIN_TARGET_CHARS)) 
         {
             optv_set_error("Bad format for targets file: %s. It is too short "
@@ -105,8 +106,26 @@ static int read_targets_into(target buffer[], frame *self, int cam,
             printf("%s\n", optv_last_error());
             goto handle_error;
         }
-        if (!frame_ensure_capacity(self, num_targets)) goto handle_error;
-        buffer = self->targets[cam];
+        if (self != NULL) {
+            if (!frame_ensure_capacity(self, num_targets)) goto handle_error;
+            buffer = self->targets[cam];
+        } else {
+            if (!optv_mem_check((size_t) num_targets * sizeof(target),
+                    "the targets array", "Reduce the number of targets in the "
+                    "file.")) goto handle_error;
+            *alloc = buffer = (target *) malloc(
+                (num_targets > 0 ? num_targets : 1) * sizeof(target));
+            if (buffer == NULL) {
+                optv_set_memory_error("Out of memory reading %d targets from "
+                    "%s.", num_targets, filein);
+                goto handle_error;
+            }
+        }
+    } else if (num_targets > max_targets) {
+        optv_set_error("The targets file %s holds %d targets, there is room for "
+            "%d.", filein, num_targets, max_targets);
+        printf("%s\n", optv_last_error());
+        goto handle_error;
     }
     
     for (tix = 0; tix < num_targets; tix++)	{
@@ -129,6 +148,10 @@ static int read_targets_into(target buffer[], frame *self, int cam,
 
 handle_error:
     if (FILEIN != NULL) fclose (FILEIN);
+    if (alloc != NULL) {
+        free(*alloc);
+        *alloc = NULL;
+    }
     return -1;
 }
 
@@ -148,7 +171,27 @@ handle_error:
 */
 
 int read_targets(target buffer[], char* file_base, int frame_num) {
-    return read_targets_into(buffer, NULL, 0, file_base, frame_num);
+    return read_targets_into(buffer, INT_MAX, NULL, 0, NULL, file_base, 
+        frame_num);
+}
+
+/* read_targets_n() is read_targets() into a buffer with room for max_targets. If
+   the file holds more, nothing is written beyond and it returns -1, with
+   optv_last_error() saying so. */
+int read_targets_n(target buffer[], int max_targets, char* file_base, 
+    int frame_num) 
+{
+    return read_targets_into(buffer, max_targets, NULL, 0, NULL, file_base, 
+        frame_num);
+}
+
+/* read_targets_alloc() is read_targets() into an array that it allocates, of
+   the size that the file says, checked against the memory budget and the size of
+   the file. The caller frees *targets. On failure it returns -1 and sets 
+   *targets to NULL. */
+int read_targets_alloc(char* file_base, int frame_num, target **targets) {
+    *targets = NULL;
+    return read_targets_into(NULL, 0, NULL, 0, targets, file_base, frame_num);
 }
 
 /* Writes targets to a file. The number of targets is written to the first
@@ -312,7 +355,8 @@ static int numbered_name(char out[STR_MAX_LEN + 1], char *base, int frame_num) {
 
 /* read_path_frame(), see below, that makes room for the particles in the frame 
    `self`, unless it's NULL. */
-static int read_path_into(corres *cor_buf, P *path_buf, frame *self,
+static int read_path_into(corres *cor_buf, P *path_buf, int max_parts, 
+    frame *self,
     char *corres_file_base, char *linkage_file_base, char *prio_file_base,
     int frame_num)
 {
@@ -390,6 +434,15 @@ static int read_path_into(corres *cor_buf, P *path_buf, frame *self,
     
     targets = 0;
     do {
+        if (self == NULL && targets >= max_parts) {
+            optv_set_error("The particles file %s.%d holds more than %d "
+                "particles, the room there is.", corres_file_base, frame_num,
+                max_parts);
+            printf("%s\n", optv_last_error());
+            targets = -1;
+            break;
+        }
+        
         /* There may be more. */
         if (self != NULL && targets >= self->max_targets) {
             if (!frame_ensure_capacity(self, targets + targets/2 + 1)) {
@@ -495,7 +548,18 @@ int read_path_frame(corres *cor_buf, P *path_buf, \
     char *corres_file_base, char *linkage_file_base, char *prio_file_base,
     int frame_num)
 {
-    return read_path_into(cor_buf, path_buf, NULL, corres_file_base, 
+    return read_path_into(cor_buf, path_buf, INT_MAX, NULL, corres_file_base, 
+        linkage_file_base, prio_file_base, frame_num);
+}
+
+/* read_path_frame_n() is read_path_frame() into buffers with room for max_parts
+   particles. If the file holds more, nothing is written beyond and it returns
+   -1, with optv_last_error() saying so. */
+int read_path_frame_n(corres *cor_buf, P *path_buf, int max_parts,
+    char *corres_file_base, char *linkage_file_base, char *prio_file_base,
+    int frame_num)
+{
+    return read_path_into(cor_buf, path_buf, max_parts, NULL, corres_file_base,
         linkage_file_base, prio_file_base, frame_num);
 }
 
@@ -787,7 +851,7 @@ int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
     optv_clear_error();
     
     /* The buffers grow if the files hold more. */
-    self->num_parts = read_path_into(self->correspond, self->path_info, self,
+    self->num_parts = read_path_into(self->correspond, self->path_info, 0, self,
         corres_file_base, linkage_file_base, prio_file_base, frame_num);
     if (optv_error_is_memory()) return 0;
     if (self->num_parts == -1) ok = 0;
@@ -796,8 +860,8 @@ int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
        frame read before into this one stay, are taken for this frame's, and in
        the end written over its targets. */
     for (cam = 0; cam < self->num_cams; cam++) {
-        self->num_targets[cam] = read_targets_into(self->targets[cam], self, 
-            cam, target_file_base[cam], frame_num);
+        self->num_targets[cam] = read_targets_into(NULL, 0, self, cam, NULL,
+            target_file_base[cam], frame_num);
         if (self->num_targets[cam] == -1) {
             self->num_targets[cam] = 0;
             ok = 0;

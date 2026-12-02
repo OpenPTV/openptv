@@ -179,6 +179,38 @@ START_TEST(test_segmentation_budget)
 }
 END_TEST
 
+/* Into a buffer of a given size, at most that many targets are written. */
+START_TEST(test_into_buffer_of_given_size)
+{
+    int imx = 64, i, which, n;
+    unsigned char *img = (unsigned char *) calloc(imx*imx, 1);
+    target_par par = {5, {50, 50, 50, 50}, 1, 50, 1, 20, 1, 20, 1, 1};
+    control_par *cpar = new_control_par(1);
+    target buf[30];
+    
+    cpar->imx = cpar->imy = imx;
+    for (i = 0; i < 10; i++) img[(5 + 5*i)*imx + 5 + 5*i] = 200;
+    
+    for (which = 0; which < 2; which++) {
+        for (i = 0; i < 30; i++) buf[i].pnr = -77;
+        optv_clear_error();
+        n = which ? peak_fit_n(img, &par, 0, imx, 0, imx, cpar, 0, buf, 4) :
+            targ_rec_n(img, &par, 0, imx, 0, imx, cpar, 0, buf, 4);
+        fail_unless(n == -1, "%d", n);
+        fail_unless(strstr(optv_last_error(), "room for 4") != NULL, "%s", 
+            optv_last_error());
+        for (i = 4; i < 30; i++) fail_unless(buf[i].pnr == -77, "written at %d", i);
+        
+        n = which ? peak_fit_n(img, &par, 0, imx, 0, imx, cpar, 0, buf, 10) :
+            targ_rec_n(img, &par, 0, imx, 0, imx, cpar, 0, buf, 10);
+        fail_unless(n == 10, "%d", n);
+        fail_unless(buf[10].pnr == -77);
+    }
+    free(img);
+    free_control_par(cpar);
+}
+END_TEST
+
 /* Pixel numbers beyond those of a short, in both directions. They used to wrap, 
    so that pixels elsewhere, or outside of the image, were used. */
 START_TEST(test_large_image)
@@ -265,6 +297,7 @@ Suite* fb_suite(void) {
     tcase_add_test(tc, test_peak_fit);
     tcase_add_test(tc, test_budget_is_of_the_total);
     tcase_add_test(tc, test_large_image);
+    tcase_add_test(tc, test_into_buffer_of_given_size);
     suite_add_tcase (s, tc);
     
     
