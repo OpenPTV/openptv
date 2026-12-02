@@ -1,12 +1,35 @@
 /* Implementation for parameters handling routines. */
 
+#include "optv_mem.h"
 #include "parameters.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <locale.h>
 
 
+
+/* read_name() reads a file name or a prefix of one, into a buffer of
+   SEQ_FNAME_MAX_LEN characters.
+   
+   Returns:
+   1 on success, 0 if there is no name or it is too long for the buffer.
+*/
+#define STRINGIFY(x) #x
+#define STRINGIFY_VALUE(x) STRINGIFY(x)
+#define NAME_CHARS 4095
+#if NAME_CHARS != SEQ_FNAME_MAX_LEN - 1
+#error "NAME_CHARS must be SEQ_FNAME_MAX_LEN - 1"
+#endif
+static int read_name(FILE *file, char *name) {
+    int next;
+    
+    if (fscanf(file, "%" STRINGIFY_VALUE(NAME_CHARS) "s", name) != 1) return 0;
+    next = getc(file);
+    if (next != EOF && !isspace(next)) return 0; /* cut in the middle */
+    return 1;
+}
 
 /* read_sequence_par() reads sequence parameters from a config file with the
    following format: each line is a value, first num_cams values are image 
@@ -35,10 +58,13 @@ sequence_par* read_sequence_par(char *filename, int num_cams) {
     
     /* create new sequence_par struct with memory allocated to all its inner pointers*/
     ret = new_sequence_par(num_cams);
+    if (ret == NULL) {
+        fclose(par_file);
+        return NULL;
+    }
 
     for (cam = 0; cam < num_cams; cam++) {
-        read_ok = fscanf(par_file, "%s\n", line);
-        if (read_ok == 0) goto handle_error;
+        if (!read_name(par_file, line)) goto handle_error;
         
         strncpy(ret->img_base_name[cam], line, SEQ_FNAME_MAX_LEN);
     }
@@ -73,14 +99,23 @@ sequence_par * new_sequence_par(int num_cams) {
     int cam;
     sequence_par *ret;
 
-    ret = (sequence_par *) malloc(sizeof(sequence_par));
-    ret->img_base_name = (char **) calloc(num_cams, sizeof(char *));
+    ret = (sequence_par *) calloc(1, sizeof(sequence_par));
+    if (ret == NULL) goto nomem;
+    ret->img_base_name = (char **) calloc(num_cams > 0 ? num_cams : 1, 
+        sizeof(char *));
+    if (ret->img_base_name == NULL) goto nomem;
 
     ret->num_cams = num_cams;
     for (cam = 0; cam < num_cams; cam++) {
-        ret->img_base_name[cam] = (char *) malloc(SEQ_FNAME_MAX_LEN);
+        ret->img_base_name[cam] = (char *) calloc(SEQ_FNAME_MAX_LEN, 1);
+        if (ret->img_base_name[cam] == NULL) goto nomem;
     }
     return ret;
+
+nomem:
+    optv_set_memory_error("Out of memory allocating sequence parameters.");
+    if (ret != NULL) free_sequence_par(ret);
+    return NULL;
 }
 
 /* compare_sequence_par() checks that all fields of two sequence_par objects are
@@ -99,7 +134,7 @@ int compare_sequence_par(sequence_par *sp1, sequence_par *sp2) {
         return 0; /*not equal*/
 
     for (cam = 0; cam < sp1->num_cams; cam++) {
-        if (strcmp(sp1->img_base_name[cam],sp1->img_base_name[cam]) !=0){
+        if (strcmp(sp1->img_base_name[cam],sp2->img_base_name[cam]) !=0){
             return 0; /*not equal*/
         }
     }
@@ -155,7 +190,16 @@ system locale which takes decimal commata instead of points which causes the fil
 parsing to fail */    
     setlocale(LC_NUMERIC,"C");
     
+    if (ret == NULL) {
+        optv_set_memory_error("Out of memory allocating parameters.");
+        return NULL;
+    }
     fpp = fopen(filename, "r");
+    if (fpp == NULL) {
+        printf("Could not open file %s\n", filename);
+        free(ret);
+        return NULL;
+    }
     if(fscanf(fpp, "%lf\n", &(ret->dvxmin)) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->dvxmax)) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->dvymin)) == 0) goto handle_error;
@@ -226,7 +270,16 @@ system locale which takes decimal commata instead of points which causes the fil
 parsing to fail */
     setlocale(LC_NUMERIC,"C");
     
+    if (ret == NULL) {
+        optv_set_memory_error("Out of memory allocating parameters.");
+        return NULL;
+    }
     fpp = fopen(filename, "r");
+    if (fpp == NULL) {
+        printf("Could not open file %s\n", filename);
+        free(ret);
+        return NULL;
+    }
     if(fscanf(fpp, "%lf\n", &(ret->X_lay[0])) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->Zmin_lay[0])) == 0) goto handle_error;
     if(fscanf(fpp, "%lf\n", &(ret->Zmax_lay[0])) == 0) goto handle_error;
@@ -284,21 +337,31 @@ int compare_volume_par(volume_par *v1, volume_par *v2) {
 */
 control_par * new_control_par(int cams) {
     int cam;
-    control_par *ret = (control_par *) malloc(sizeof(control_par));
+    control_par *ret = (control_par *) calloc(1, sizeof(control_par));
 
+    if (ret == NULL) goto nomem;
+    ret->img_base_name = (char **) calloc(cams > 0 ? cams : 1, sizeof(char*));
+    ret->cal_img_base_name = (char **) calloc(cams > 0 ? cams : 1, sizeof(char *));
+    if (ret->img_base_name == NULL || ret->cal_img_base_name == NULL) goto nomem;
+    
     ret->num_cams = cams;
 
-    ret->img_base_name = (char **) calloc(ret->num_cams, sizeof(char*));
-    ret->cal_img_base_name = (char **) calloc(ret->num_cams, sizeof(char *));
-
     for (cam = 0; cam < ret->num_cams; cam++) {
-        ret->img_base_name[cam] = (char *) malloc(SEQ_FNAME_MAX_LEN);
-        ret->cal_img_base_name[cam] = (char *) malloc(SEQ_FNAME_MAX_LEN);
+        ret->img_base_name[cam] = (char *) calloc(SEQ_FNAME_MAX_LEN, 1);
+        ret->cal_img_base_name[cam] = (char *) calloc(SEQ_FNAME_MAX_LEN, 1);
+        if (ret->img_base_name[cam] == NULL || 
+            ret->cal_img_base_name[cam] == NULL) goto nomem;
     }
 
-    ret->mm = (mm_np *) malloc(sizeof(mm_np));
+    ret->mm = (mm_np *) calloc(1, sizeof(mm_np));
+    if (ret->mm == NULL) goto nomem;
 
     return ret;
+
+nomem:
+    optv_set_memory_error("Out of memory allocating control parameters.");
+    if (ret != NULL) free_control_par(ret);
+    return NULL;
 }
 
 /*  read_control_par() reads general control parameters that are not present in
@@ -351,16 +414,23 @@ parsing to fail */
         return NULL;
     }
 
-    if (fscanf(par_file, "%d\n", &num_cams) != 1) {
+    if (fscanf(par_file, "%d\n", &num_cams) != 1 || num_cams < 1 || 
+        num_cams > 1000) 
+    {
         printf("Could not read number of cameras from %s", filename);
+        fclose(par_file);
         return NULL;
     }
     ret = new_control_par(num_cams);
+    if (ret == NULL) {
+        fclose(par_file);
+        return NULL;
+    }
     for (cam = 0; cam < ret->num_cams; cam++) {
-        if (fscanf(par_file, "%s\n", line) == 0) goto handle_error;
+        if (!read_name(par_file, line)) goto handle_error;
         strncpy(ret->img_base_name[cam], line, SEQ_FNAME_MAX_LEN);
         
-        if (fscanf(par_file, "%s\n", line) == 0) goto handle_error;
+        if (!read_name(par_file, line)) goto handle_error;
         strncpy(ret->cal_img_base_name[cam], line, SEQ_FNAME_MAX_LEN);
     }
     
@@ -485,6 +555,11 @@ target_par* read_target_par(char *filename) {
     }
 
     ret = malloc(sizeof(target_par));
+    if (ret == NULL) {
+        optv_set_memory_error("Out of memory allocating target parameters.");
+        fclose(file);
+        return NULL;
+    }
 
     if (   !(fscanf(file, "%d", &ret->gvthres[0])==1)   /* threshold for binarization 1.image */
         || !(fscanf(file, "%d", &ret->gvthres[1])==1)   /* threshold for binarization 2.image */

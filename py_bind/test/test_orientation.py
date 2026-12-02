@@ -5,7 +5,8 @@ import unittest
 from optv.calibration import Calibration
 from optv.imgcoord import image_coordinates, flat_image_coordinates
 from optv.orientation import match_detection_to_ref, point_positions, \
-    external_calibration, full_calibration, dumbbell_target_func
+    external_calibration, full_calibration, dumbbell_target_func, \
+    multi_cam_point_positions
 from optv.parameters import ControlParams, VolumeParams
 from optv.tracking_framebuf import TargetArray
 from optv.transforms import convert_arr_metric_to_pixel
@@ -230,21 +231,29 @@ class Test_Orientation(unittest.TestCase):
 
         targs_plain = np.array(targs_plain).transpose(1,0,2)
         
-        # The cameras are not actually fully calibrated, so the result is not 
-        # an exact 0. The test is that changing the expected distance changes 
-        # the measure.
+        # The targets are exact projections, so the rays of all cameras meet. The
+        # test is that changing the expected distance changes the measure.
         tf = dumbbell_target_func(targs_plain, self.control, calibs, 35., 0.)
-        self.assertAlmostEqual(tf, 7.14860, 5) # just a regression test
+        self.assertAlmostEqual(tf, 0., 10)
         
-        # As we check the db length, the measure increases...
+        # It is the average ray convergence measure, however targets are stored.
+        rng = np.random.default_rng(1)
+        noisy = targs_plain + rng.normal(0, 0.01, targs_plain.shape)
+        _, rcm = multi_cam_point_positions(noisy, self.control, calibs)
+        for same in (noisy, np.ascontiguousarray(noisy), np.asfortranarray(noisy)):
+            self.assertAlmostEqual(dumbbell_target_func(
+                same, self.control, calibs, 35., 0.), rcm.mean(), 10)
+        
+        # The length is right, so checking it doesn't increase the measure...
         tf_len = dumbbell_target_func(
             targs_plain, self.control, calibs, 35., 1.)
-        self.assertTrue(tf_len > tf)
+        self.assertAlmostEqual(tf_len, 0., 10)
         
-        # ...but not as much as when giving the wrong length.
+        # ...as it does when giving the wrong length.
         tf_too_long = dumbbell_target_func(
             targs_plain, self.control, calibs, 25., 1.)
-        self.assertTrue(tf_too_long > tf_len > tf)
+        self.assertTrue(tf_too_long > tf_len + 0.01)
+        self.assertAlmostEqual(tf_too_long, 1 - 25./35., 10)
         
 
 class TestGradientDescent(unittest.TestCase):

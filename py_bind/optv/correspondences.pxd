@@ -30,6 +30,14 @@ cdef extern from "optv/correspondences.h":
         volume_par *vpar, control_par *cpar, calibration **calib,
         int match_counts[])
     
+    ctypedef struct candidate_stats_t "candidate_stats":
+        int limit, searches, truncated, max_found
+        double total_found
+    
+    void c_set_candidate_limit "set_candidate_limit" (int limit)
+    int c_get_candidate_limit "get_candidate_limit" ()
+    const candidate_stats_t *get_candidate_stats()
+
 cdef class MatchedCoords:
     cdef coord_2d *buf
     cdef int _num_pts

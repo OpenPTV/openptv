@@ -51,6 +51,10 @@ class BuildExt(build_ext):
         if not os.path.exists('./liboptv') or not glob.glob('./optv/*.c'):
             print('You must run setup.py prepare before building the extension', file=sys.stderr)
             raise Exception('You must run setup.py prepare before building the extension')
+        # The C files depend on the NumPy they were generated with, which may be
+        # of another environment (a source package, or wheels of other Pythons).
+        cythonize(['optv/*.pyx'], force=True, 
+            compiler_directives={'language_level': '3'})
         super().run()
 
 
@@ -67,9 +71,8 @@ def mk_ext(name, files):
     for header in glob.glob('liboptv/include/*.h'):
         header_name = os.path.basename(header)
         target_path = os.path.join('optv/optv', header_name)
-        if not os.path.exists(target_path):
-            # Always copy the file for consistency across platforms
-            shutil.copy(header, target_path)
+        # Always, or else headers of an earlier build are used.
+        shutil.copy(header, target_path)
 
     if not sys.platform.startswith('win'):
         extra_compile_args.extend(['-Wno-cpp', '-Wno-unused-function'])
@@ -107,6 +110,9 @@ def get_extensions():
         module = os.path.splitext(pyx_file)[0].replace(os.path.sep, '.')
         c_file = os.path.splitext(pyx_file)[0] + '.c'
         extensions.append(mk_ext(module, [c_file]))
+    if not extensions:
+        # Better than installing a package without its modules.
+        raise RuntimeError('The .pyx files of the optv package are missing.')
     return extensions
 
 

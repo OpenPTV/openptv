@@ -7,7 +7,7 @@
 
 /* Length of basenames. Smaller enough than the buffer lengths used by the
    tracking framebuffer, that suffixes can be added. */
-#define SEQ_FNAME_MAX_LEN 240
+#define SEQ_FNAME_MAX_LEN 4096
 
 typedef struct {
     int num_cams;

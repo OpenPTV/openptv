@@ -17,12 +17,58 @@ ITYPE = np.intp  # Add explicit integer type
 ctypedef np.float64_t DTYPE_t
 ctypedef np.intp_t ITYPE_t  # Add integer type definition
 
+import warnings
+
+from optv.memory cimport optv_clear_error, optv_last_error, raise_last_error, optv_last_warning
 from optv.transforms cimport pixel_to_metric, dist_to_flat
 from optv.parameters cimport ControlParams, VolumeParams
 from optv.calibration cimport Calibration
 from optv.orientation cimport COORD_UNUSED
 from optv.tracking_framebuf cimport TargetArray, Target, target, frame, \
     PT_UNUSED, CORRES_NONE
+
+class CandidateLimitWarning(RuntimeWarning):
+    """Match candidates were dropped because of set_candidate_limit()."""
+
+def set_candidate_limit(limit=None):
+    """
+    Limits the number of match candidates kept for each target in each other 
+    camera, which bounds the memory and the run time of correspondences() in 
+    dense scenes. The best candidates are kept, but matches may be lost. When
+    candidates are dropped, correspondences() issues a CandidateLimitWarning.
+    
+    Arguments:
+    limit - at least 2 (a target left with one candidate would be taken for an
+        unambiguous match). None removes the limit, which is the default.
+    """
+    if limit is None:
+        c_set_candidate_limit(0)
+        return
+    if limit < 2:
+        raise ValueError("The candidate limit must be at least 2, or None.")
+    c_set_candidate_limit(limit)
+
+def get_candidate_limit():
+    """Returns the limit set by set_candidate_limit(), None if there is none."""
+    return c_get_candidate_limit() or None
+
+def candidate_stats():
+    """
+    Returns a dictionary describing the match candidates found by the last call
+    of correspondences(), including one that raised MemoryError. It helps in
+    choosing a limit. A search is of one target in one other camera.
+    
+    Keys: limit (None if there was none), searches, truncated (number of 
+    searches that dropped candidates), max_found, mean_found.
+    """
+    cdef const candidate_stats_t *st = get_candidate_stats()
+    return {
+        'limit': st.limit or None, 
+        'searches': st.searches,
+        'truncated': st.truncated, 
+        'max_found': st.max_found,
+        'mean_found': st.total_found / st.searches if st.searches > 0 else 0.
+    }
 
 cdef class MatchedCoords:
     """
@@ -60,7 +106,7 @@ cdef class MatchedCoords:
             target *targ
         
         self._num_pts = len(targs)
-        self.buf = <coord_2d *> malloc(self._num_pts * sizeof(coord_2d))
+        self.buf = <coord_2d *> malloc(max(self._num_pts, 1) * sizeof(coord_2d))
         if self.buf == NULL:
             raise MemoryError("could not allocate matched-coordinates array.")
         
@@ -153,6 +199,30 @@ def correspondences(list img_pts, list flat_coords, list cals,
     """
     cdef: 
         int num_cams = len(cals)
+        int cam, pt
+        MatchedCoords flat
+
+    # What the C code takes for granted.
+    if not 1 <= num_cams <= 4:
+        raise ValueError("Correspondences can be found for 1 to 4 cameras and "
+            "not %d." % num_cams)
+    if not (len(img_pts) == len(flat_coords) == num_cams 
+        == cparam._control_par.num_cams):
+        raise ValueError("The number of cameras is %d by the targets, %d by the "
+            "flat coordinates, %d by the calibrations and %d by the control "
+            "parameters." % (len(img_pts), len(flat_coords), num_cams, 
+            cparam._control_par.num_cams))
+    for cam in range(num_cams):
+        flat = flat_coords[cam]
+        if flat._num_pts != len(img_pts[cam]):
+            raise ValueError("Camera %d has %d targets but %d flat coordinates."
+                % (cam, len(img_pts[cam]), flat._num_pts))
+        for pt in range(flat._num_pts):
+            if flat.buf[pt].x != COORD_UNUSED and not (
+                0 <= flat.buf[pt].pnr < flat._num_pts):
+                raise ValueError("A flat coordinate of camera %d refers to "
+                    "target %d of %d. Number the targets, or use "
+                    "reset_numbers." % (cam, flat.buf[pt].pnr, flat._num_pts))
 
     # Special case of a single camera, follow the single_cam_correspondence docstring    
     if num_cams == 1:
@@ -170,7 +240,7 @@ def correspondences(list img_pts, list flat_coords, list cals,
         np.ndarray[ndim=3, dtype=np.float64_t] clique_targs
         
         # Return buffers:
-        int *match_counts = <int *> malloc(num_cams * sizeof(int))
+        int *match_counts = <int *> calloc(4, sizeof(int))
         n_tupel *corresp_buf
     
     # Initialize frame partially, without the extra momory used by init_frame.
@@ -184,8 +254,17 @@ def correspondences(list img_pts, list flat_coords, list cals,
         corrected[cam] = (<MatchedCoords>flat_coords[cam]).buf
         
     # The biz:
+    optv_clear_error()
     corresp_buf = corresp(&frm, corrected, 
         vparam._volume_par, cparam._control_par, calib, match_counts)
+    
+    if corresp_buf == NULL:
+        free(frm.targets)
+        free(frm.num_targets)
+        free(calib)
+        free(corrected)
+        free(match_counts)
+        raise_last_error()
     
     # Distribute data to return structures:
     sorted_pos = [None]*(num_cams - 1)
@@ -220,12 +299,17 @@ def correspondences(list img_pts, list flat_coords, list cals,
         sorted_corresp[clique_type] = clique_ids
     
     # Clean up.
-    num_targs = match_counts[num_cams - 1]
+    num_targs = match_counts[3] # for any number of cameras
     free(frm.targets)
     free(frm.num_targets)
     free(calib)
+    free(corrected)
     free(match_counts)
     free(corresp_buf) # Note this for future returning of correspondences.
+    
+    if optv_last_warning()[0] != 0:
+        warnings.warn(optv_last_warning().decode('utf-8', 'replace'), 
+            CandidateLimitWarning)
     
     return sorted_pos, sorted_corresp, num_targs
 
@@ -256,7 +340,7 @@ def single_cam_correspondence(list img_pts, list flat_coords, list cals):
     """
     cdef: 
         int pt, num_points
-        coord_2d *corrected = <coord_2d *> malloc(sizeof(coord_2d *))
+        coord_2d *corrected
     
     corrected = (<MatchedCoords>flat_coords[0]).buf
 
@@ -282,7 +366,7 @@ def single_cam_correspondence(list img_pts, list flat_coords, list cals):
         if p1 > -1:
             targ = img_pts[0][p1]
             clique_targs[0, pt, 0] = (<Target> targ)._targ.x
-            clique_targs[0, pt, 1] = (<Target> targ)._targ.x
+            clique_targs[0, pt, 1] = (<Target> targ)._targ.y
             # we also update the tnr, see docstring of correspondences
             (<Target> targ)._targ.tnr = pt
 

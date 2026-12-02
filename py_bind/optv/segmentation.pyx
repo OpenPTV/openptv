@@ -22,15 +22,13 @@ DTYPE = np.uint8
 ctypedef np.uint8_t DTYPE_t  # Changed from int_t to uint8_t to match DTYPE
 
 from optv.parameters cimport TargetParams, ControlParams
+from optv.memory cimport optv_clear_error, optv_last_error, raise_last_error
 from optv.tracking_framebuf cimport TargetArray
 
 def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, int cam, 
     ControlParams cparam, subrange_x=None, subrange_y=None):
     """
     Detects targets (contiguous bright blobs) in an image.
-    
-    Limited to ~20,000 targets per image for now. This limitation comes from
-    the structure of underlying C code.
     
     Arguments:
     np.ndarray img - a numpy array holding the 8-bit gray image.
@@ -49,7 +47,7 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
     cdef:
         TargetArray t = TargetArray()
         target *ret
-        target *targs = <target *> calloc(1024*20, sizeof(target))
+        target *targs = NULL
         int num_targs
         int xmin, xmax, ymin, ymax
     
@@ -66,17 +64,29 @@ def target_recognition(np.ndarray[np.uint8_t, ndim=2] img, TargetParams tpar, in
     else:
         ymin, ymax = subrange_y
     
-    if img.shape[0] != ymax or img.shape[1] != xmax:
+    if not 0 <= cam < 4:
+        raise ValueError("Target recognition is for cameras 0 to 3.")
+    if (img.shape[0] != cparam._control_par[0].imy or 
+        img.shape[1] != cparam._control_par[0].imx):
         raise ValueError("dimensions are not correct")
+    if (xmin < 0 or xmax > img.shape[1] or ymin < 0 or ymax > img.shape[0]):
+        raise ValueError("The subrange is not in the image.")
+    img = np.ascontiguousarray(img)
 
     assert img.dtype == DTYPE
 
     # The core liboptv call:
-    num_targs = targ_rec(<unsigned char *>img.data, tpar._targ_par, 
-        xmin, xmax, ymin, ymax, cparam._control_par, cam, targs)
+    # The array of targets is allocated by the library to fit what is found,
+    # so there is no limit on the number of targets, only on available memory.
+    optv_clear_error()
+    num_targs = targ_rec_alloc(<unsigned char *>img.data, tpar._targ_par, 
+        xmin, xmax, ymin, ymax, cparam._control_par, cam, &targs)
+    
+    if num_targs < 0:
+        raise_last_error()
     
     # Fit the memory size snugly and generate the Python return value.
-    ret = <target *>realloc(targs, num_targs * sizeof(target))
+    ret = <target *>realloc(targs, max(num_targs, 1) * sizeof(target))
     if ret == NULL:
         free(targs)
         raise MemoryError("Failed to reallocate target array.")
