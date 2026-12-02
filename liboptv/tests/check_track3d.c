@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <math.h>
+#include <time.h>
 #include "track.h"
 #include "track3d.h"
 #include "optv_mem.h"
@@ -534,6 +535,38 @@ START_TEST(test_link_frames_bad_prev)
 }
 END_TEST
 
+/* Many particles far apart along one direction: boxes of the size of the search 
+   box would be too many there, so they are made larger. Before, the rest of the
+   particles were all put into the last box, and searched one by one. */
+START_TEST(test_link_frames_long_scene)
+{
+    enum { N = 400000 };
+    frame f[3];
+    track_par tpar = {0};
+    int i, k;
+    clock_t start;
+    double seconds;
+    
+    for (k = 0; k < 3; k++) {
+        frame_init(&f[k], 1, N);
+        f[k].num_parts = N;
+        for (i = 0; i < N; i++) {
+            vec_set(f[k].path_info[i].x, i + 0.01*k, 0, 0);
+            f[k].path_info[i].prev = -1;
+            f[k].path_info[i].next = -2;
+        }
+    }
+    tpar.dvxmax = tpar.dvymax = tpar.dvzmax = 0.1;
+    
+    start = clock();
+    fail_unless(track3d_link_frames(&f[0], &f[1], &f[2], &tpar) == N);
+    seconds = (double) (clock() - start) / CLOCKS_PER_SEC;
+    fail_unless(seconds < 20, "%.1f s", seconds);   /* 0.1 s; over 120 before */
+    for (i = 0; i < N; i++) fail_unless(f[1].path_info[i].next == i);
+    for (k = 0; k < 3; k++) free_frame(&f[k]);
+}
+END_TEST
+
 /* Running out of memory is reported, and the budget is given back. */
 START_TEST(test_link_frames_memory)
 {
@@ -571,6 +604,7 @@ Suite *track3d_suite(void)
     tcase_add_test(tc_core, test_link_frames_unchanged);
     tcase_add_test(tc_core, test_link_frames_memory);
     tcase_add_test(tc_core, test_link_frames_bad_prev);
+    tcase_add_test(tc_core, test_link_frames_long_scene);
     tcase_set_timeout(tc_core, 300);
     suite_add_tcase(s, tc_core);
 

@@ -129,6 +129,11 @@ static int grid_build(grid3d *g, const P *parts, int num, double dx, double dy,
         for (i = 0, cells = 1; i < 3; i++) {
             ext = hi[i] - lo[i];
             n[i] = floor(ext / d[i]) + 1;
+            if (n[i] > 1048576) {
+                /* Wider boxes, not the rest of the axis in the last one */
+                d[i] = ext / 1048575.0;
+                n[i] = floor(ext / d[i]) + 1;
+            }
             if (!(n[i] >= 1)) n[i] = 1;
             if (n[i] > 1048576) n[i] = 1048576;
             cells *= n[i];
