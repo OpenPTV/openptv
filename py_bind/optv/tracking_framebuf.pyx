@@ -1,6 +1,7 @@
 # Implementation of the trackin_frame_buf minimal interface.
 
-from libc.stdlib cimport malloc, free
+from libc.stdlib cimport malloc, calloc, free
+from optv.memory cimport (optv_clear_error, optv_last_error, raise_last_error, optv_mem_check, optv_error_is_memory)
 cimport numpy as np
 import numpy as np
 np.import_array()
@@ -11,12 +12,12 @@ ctypedef np.float64_t DTYPE_t
 from optv.vec_utils cimport vec3d, vec_copy
 
 cdef extern from "optv/tracking_frame_buf.h":
-    int c_read_targets "read_targets" (target buffer[], \
-        char* file_base, int frame_num)
+    int count_targets(char* file_base, int frame_num)
+    int read_targets_alloc(char* file_base, int frame_num, target **targets)
     int write_targets(target buffer[], int num_targets, char* file_base, \
         int frame_num)
     
-    void frame_init(frame *new_frame, int num_cams, int max_targets)
+    int frame_init(frame *new_frame, int num_cams, int max_targets)
     void free_frame(frame *self)
     int read_frame(frame *self, char *corres_file_base, char *linkage_file_base,
         char *prio_file_base, char **target_file_base, int frame_num)
@@ -24,7 +25,7 @@ cdef extern from "optv/tracking_frame_buf.h":
 cdef extern from "optv/correspondences.h":
     void quicksort_target_y(target *pix, int num)
 
-DEF MAX_TARGETS = 20000 # Until improvement of read_targets to auto-allocate.
+DEF INITIAL_TARGETS = 20000 # Initial frame capacity only; read_frame() grows it.
 ctypedef np.float64_t pos_t
 
 cdef class Target:
@@ -136,11 +137,17 @@ cdef class TargetArray:
             by iteration later), otherwise nothing is allocated.
         """
         cdef target *tarr
+        cdef int ix
         if size <=0:
             tarr = NULL
             size = 0
         else:
-            tarr = <target *>malloc(size * sizeof(target))
+            tarr = <target *>calloc(size, sizeof(target))
+            if tarr == NULL:
+                raise MemoryError("Cannot allocate targets array")
+            # The tracker takes any other number for that of a particle.
+            for ix in range(size):
+                tarr[ix].tnr = CORRES_NONE
         self.set(tarr, size, 1)
 
     # Assumed to not own the data.
@@ -170,7 +177,9 @@ cdef class TargetArray:
         file_base - path to the file, base part.
         frame_num - frame number part of the file name.
         """
-        write_targets(self._tarr, self._num_targets, file_base, frame_num)
+        if not write_targets(self._tarr, self._num_targets, file_base, frame_num):
+            raise IOError("Can't write the targets file of frame %d to %s"
+                % (frame_num, file_base.decode('utf-8', 'replace')))
 
     def __getitem__(self, int ix):
         """
@@ -191,6 +200,7 @@ cdef class TargetArray:
         
         ret = Target()
         ret.set(self._tarr + ix)
+        ret._owner = self # whose memory it is
         return ret
     
     def __len__(self):
@@ -215,7 +225,7 @@ def read_targets(basename, int frame_num):
     """
     cdef:
         int num_targets
-        target *tarr = <target *>malloc(MAX_TARGETS * sizeof(target))
+        target *tarr = NULL
         TargetArray ret = TargetArray()
         char* c_string
     
@@ -223,7 +233,15 @@ def read_targets(basename, int frame_num):
     py_byte_string = basename.encode('UTF-8')
     c_string = py_byte_string
     
-    num_targets = c_read_targets(tarr, c_string, frame_num)
+    # Read in one go: the file is not opened a second time, when it may have
+    # changed, as it was when its size was read first.
+    optv_clear_error()
+    num_targets = read_targets_alloc(c_string, frame_num, &tarr)
+    if num_targets < 0:
+        if optv_last_error()[0] != 0 and optv_error_is_memory():
+            raise_last_error()
+        raise IOError("Can't read the targets file of frame %d from %s" 
+            % (frame_num, basename))
     ret.set(tarr, num_targets, 1)
     
     return ret
@@ -279,6 +297,10 @@ cdef class Frame:
         prio_file_base - optional, for the linkage file with added 'prio'
             column.
         """
+        if len(target_file_base) != self._num_cams:
+            raise ValueError("A target file base is needed for each of the %d "
+                "cameras." % self._num_cams)
+        
         cdef char **targ_fb = <char **> malloc(self._num_cams*sizeof(char *))
         cdef char* pb
         
@@ -296,9 +318,20 @@ cdef class Frame:
             # free existing substructures because allocating new ones.
             free_frame(self._frm)
         
-        frame_init(self._frm, self._num_cams, MAX_TARGETS)
+        optv_clear_error()
+        if not frame_init(self._frm, self._num_cams, INITIAL_TARGETS):
+            free(self._frm)
+            self._frm = NULL
+            free(targ_fb)
+            if not 1 <= self._num_cams <= 4:
+                raise ValueError(optv_last_error().decode('utf-8', 'replace'))
+            raise_last_error()
         success = read_frame(self._frm, corres_file_base, linkage_file_base, 
             pb, targ_fb, frame_num)
+        
+        if not success and optv_last_error()[0] != 0:
+            # Not a missing file: the frame did not fit in memory.
+            raise_last_error()
         
         return success
      
@@ -311,7 +344,9 @@ cdef class Frame:
             np.ndarray[ndim=2, dtype=pos_t] pos3d
             double *vec
         
-        pos3d = np.empty((self._frm.num_parts, 3))
+        if self._frm == NULL:
+            raise ValueError("No frame was read.")
+        pos3d = np.empty((max(self._frm.num_parts, 0), 3))
         for pt in range(self._frm.num_parts):
             vec = <double *>np.PyArray_GETPTR2(pos3d, pt, 0)
             vec_copy(vec, self._frm.path_info[pt].x)
@@ -336,11 +371,16 @@ cdef class Frame:
             np.ndarray[ndim=2, dtype=pos_t] pos2d
             int tix
         
-        pos2d = np.empty((self._frm.num_parts, 2))
+        if self._frm == NULL:
+            raise ValueError("No frame was read.")
+        if cam < 0 or cam >= self._num_cams:
+            raise IndexError("There is no camera %d of %d." 
+                % (cam, self._num_cams))
+        pos2d = np.empty((max(self._frm.num_parts, 0), 2))
         for pt in range(self._frm.num_parts):
             tix = self._frm.correspond[pt].p[cam]
             
-            if tix == CORRES_NONE:
+            if tix < 0 or tix >= self._frm.num_targets[cam]:
                 pos2d[pt] = np.nan
             else:
                 pos2d[pt,0] = self._frm.targets[cam][tix].x

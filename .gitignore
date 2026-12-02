@@ -31,3 +31,5 @@ build_artifacts
 # conda smithy ci-skeleton end
 *.whl
 py_bind/optv/optv/*.h
+py_bind/uv.lock
+uv.lock

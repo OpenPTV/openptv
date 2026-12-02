@@ -1,8 +1,10 @@
 /* Implement tracking-run class from tracking_run.c */
 
 #include <stdlib.h>
+#include <float.h>
 #include "tracking_run.h"
 #include "multimed.h"
+#include "optv_mem.h"
 
 /* tr_new_legacy() reads tracking-relevant parameters from .par files,
    initializes the frame buffer using the old 3D-PTV naming rules.
@@ -19,7 +21,9 @@ tracking_run* tr_new_legacy(char *seq_par_fname, char *tpar_fname,
 {
     control_par *cpar = read_control_par(cpar_fname);
     sequence_par *seq_par = read_sequence_par(seq_par_fname, cpar->num_cams);
-    return tr_new(seq_par, read_track_par(tpar_fname), 
+    /* 20000 is only the initial per-frame capacity; read_frame() grows the
+       buffers when a frame has more targets. */
+    return tr_new(seq_par, read_track_par(tpar_fname),
         read_volume_par(vpar_fname), cpar, 4, 20000,
         "res/rt_is", "res/ptv_is", "res/added", cal, 10000);
 }
@@ -46,6 +50,10 @@ tracking_run* tr_new_legacy(char *seq_par_fname, char *tpar_fname,
    Calibration **cal - camra positions etc.
    double flatten_tol - tolerance for the action of transforming distorted 
       image coordinates to flat coordinates.
+   
+   Returns:
+   the new tracking run, or NULL if its memory could not be allocated or the
+   number of cameras is not 1 to 4. optv_last_error() has the details.
 */
 tracking_run *tr_new(sequence_par *seq_par, track_par *tpar,
     volume_par *vpar, control_par *cpar, int buf_len, int max_targets,
@@ -53,6 +61,10 @@ tracking_run *tr_new(sequence_par *seq_par, track_par *tpar,
     Calibration **cal, double flatten_tol)
 {
     tracking_run *tr = (tracking_run *) malloc(sizeof(tracking_run));
+    if (tr == NULL) {
+        optv_set_memory_error("Out of memory allocating the tracking run.");
+        return NULL;
+    }
     tr->tpar = tpar;
     tr->vpar = vpar;
     tr->cpar = cpar;
@@ -61,12 +73,23 @@ tracking_run *tr_new(sequence_par *seq_par, track_par *tpar,
     tr->flatten_tol = flatten_tol;
     
     tr->fb = (framebuf_base*) malloc(sizeof(framebuf));
-    fb_init((framebuf*)tr->fb, buf_len, cpar->num_cams, max_targets,
-        corres_file_base, linkage_file_base, prio_file_base, seq_par->img_base_name);
+    if (tr->fb == NULL)
+        optv_set_memory_error("Out of memory allocating the frame buffers.");
+    if (tr->fb == NULL || !fb_init((framebuf*)tr->fb, buf_len, cpar->num_cams, 
+        max_targets, corres_file_base, linkage_file_base, prio_file_base, 
+        seq_par->img_base_name)) 
+    {
+        free(tr->fb);
+        free(tr);
+        return NULL;
+    }
     
     tr->lmax = vec_norm3d((tpar->dvxmin - tpar->dvxmax), \
                     (tpar->dvymin - tpar->dvymax), \
                     (tpar->dvzmin - tpar->dvzmax));
+    /* volumedimension() only widens the limits it is given. */
+    tr->ymin = DBL_MAX;
+    tr->ymax = -DBL_MAX;
     volumedimension(&(vpar->X_lay[1]), &(vpar->X_lay[0]), &(tr->ymax),
                     &(tr->ymin), &(vpar->Zmax_lay[1]), &(vpar->Zmin_lay[0]),
                     vpar, cpar, cal);

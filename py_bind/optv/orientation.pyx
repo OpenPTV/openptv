@@ -3,6 +3,8 @@ cimport numpy as np
 np.import_array()
 
 from libc.stdlib cimport calloc, free
+from optv.memory cimport (optv_clear_error, optv_error_is_memory, 
+    raise_last_error)
 
 # Import custom types from .pxd files
 from optv.calibration cimport Calibration
@@ -76,14 +78,30 @@ def match_detection_to_ref(Calibration cal,
         target *sorted_targs
         TargetArray t = TargetArray()
 
+    if ref_pts.shape[1] != 3:
+        raise ValueError("The reference points must have 3 coordinates.")
     ref_pts = np.ascontiguousarray(ref_pts)
     ref_coord = <vec3d *> ref_pts.data
 
     sorted_targs = sortgrid(cal._calibration, cparam._control_par,
                             len(ref_pts), ref_coord, len(img_pts), eps, img_pts._tarr)
+    if sorted_targs == NULL:
+        raise_last_error()
 
     t.set(sorted_targs, len(ref_pts), 1)
     return t
+
+def _check_points(ref_pts, int num_img_pts):
+    if ref_pts.shape[1] != 3:
+        raise ValueError("The reference points must have 3 coordinates.")
+    if num_img_pts < ref_pts.shape[0]:
+        raise ValueError("There are only %d image points for %d reference "
+            "points." % (num_img_pts, ref_pts.shape[0]))
+
+def _check_targets(targets, cals):
+    if targets.shape[1] != len(cals) or targets.shape[2] != 2:
+        raise ValueError("The targets must be an array of (number of targets, "
+            "%d, 2), one for each calibration." % len(cals))
 
 cdef calibration** cal_list2arr(list cals):
     """
@@ -152,6 +170,7 @@ def single_cam_point_positions(np.ndarray[ndim=3, dtype=DTYPE_t] targets,
         calibration ** calib = cal_list2arr(cals)
         int cam, num_cams
 
+    _check_targets(targets, cals)
     # So we can address targets.data directly instead of get_ptr stuff:
     targets = np.ascontiguousarray(targets)
     
@@ -194,6 +213,7 @@ def multi_cam_point_positions(np.ndarray[ndim=3, dtype=DTYPE_t] targets,
         calibration ** calib = cal_list2arr(cals)
         int cam, num_cams
 
+    _check_targets(targets, cals)
     # So we can address targets.data directly instead of get_ptr stuff:
     targets = np.ascontiguousarray(targets)
 
@@ -234,6 +254,9 @@ def external_calibration(Calibration cal,
         target *targs
         vec3d *ref_coord
     
+    _check_points(ref_pts, len(img_pts))
+    if img_pts.shape[1] != 2:
+        raise ValueError("The image points must have 2 coordinates.")
     ref_pts = np.ascontiguousarray(ref_pts)
     ref_coord = <vec3d *>ref_pts.data
     
@@ -297,6 +320,7 @@ def full_calibration(Calibration cal,
         orient_par *orip
         double *residuals
     
+    _check_points(ref_pts, len(img_pts))
     ref_pts = np.ascontiguousarray(ref_pts)
     ref_coord = <vec3d *>ref_pts.data
 
@@ -317,19 +341,22 @@ def full_calibration(Calibration cal,
     orip[0].interfflag = 0 # This also solves for the glass, I'm skipping it.
     
     err_est = np.empty((NPAR + 1) * sizeof(double))
+    optv_clear_error()
     residuals = orient(cal._calibration, cparam._control_par, len(ref_pts), 
         ref_coord, img_pts._tarr, orip, <double *>err_est.data)
     
     free(orip)
     
     if residuals == NULL:
-        free(residuals)
+        if optv_error_is_memory():
+            raise_last_error()
         raise ValueError("Orientation iteration failed, need better setup.")
     
-    ret = np.empty((len(img_pts), 2))
-    used = np.empty(len(img_pts), dtype=np.int32)
+    # The residuals are of the reference points.
+    ret = np.empty((len(ref_pts), 2))
+    used = np.empty(len(ref_pts), dtype=np.int32)
     
-    for ix in range(len(img_pts)):
+    for ix in range(len(ref_pts)):
         ret[ix] = (residuals[2*ix], residuals[2*ix + 1])
         used[ix] = img_pts[ix].pnr()
     
@@ -358,6 +385,9 @@ def dumbbell_target_func(np.ndarray[ndim=3, dtype=DTYPE_t] targets,
         calibration **calib = cal_list2arr(cals)
         int cam, num_cams
     
+    _check_targets(targets, cals)
+    # The memory of each target is read as is.
+    targets = np.ascontiguousarray(targets)
     num_cams = targets.shape[1]
     num_pts = targets.shape[0]
     ctargets = <vec2d **>calloc(num_pts, sizeof(vec2d*))
@@ -366,5 +396,8 @@ def dumbbell_target_func(np.ndarray[ndim=3, dtype=DTYPE_t] targets,
         targ = targets[pt]
         ctargets[pt] = <vec2d *>(targ.data)
     
-    return weighted_dumbbell_precision(ctargets, num_pts, num_cams, 
+    ret = weighted_dumbbell_precision(ctargets, num_pts, num_cams, 
         cparam._control_par.mm, calib,  db_length, db_weight)
+    free(ctargets)
+    free(calib)
+    return ret

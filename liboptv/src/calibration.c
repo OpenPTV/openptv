@@ -1,5 +1,6 @@
 /* Implementation of calibration methods defined in calibration.h */
 
+#include "optv_mem.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -237,6 +238,10 @@ Calibration *read_calibration(char *ori_file, char *add_file,
     char *fallback_file)
 {
     Calibration *ret = (Calibration *) malloc(sizeof(Calibration));
+    if (ret == NULL) {
+        optv_set_memory_error("Out of memory allocating a calibration.");
+        return NULL;
+    }
     /* indicate that data is not set yet */
     ret->mmlut.data=NULL;
 

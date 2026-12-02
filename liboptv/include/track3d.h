@@ -11,7 +11,7 @@
 #include "tracking_frame_buf.h"
 
 
-void track3d_loop(tracking_run *run_info, int step);
+int track3d_loop(tracking_run *run_info, int step);
 int find_candidates_in_3d(frame *frm, vec3d pos, double dx, double dy, double dz, int *indices, int max_cands);
 
 

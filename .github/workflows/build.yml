@@ -2,39 +2,63 @@ name: Build and Test
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ['3.10', '3.11', '3.12', '3.13-dev']
+        python-version: ['3.10', '3.11', '3.12', '3.13']
+
+    defaults:
+      run:
+        # Also on Windows, where PowerShell would go on after a failed command.
+        shell: bash
 
     steps:
-    - uses: actions/checkout@v3
-    
+    - uses: actions/checkout@v5
+
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
-    
+
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install build pytest numpy cython
-    
+        python -m pip install "numpy>=2.0.0" "cython>=3.0.0" setuptools wheel pytest pyyaml
+
     - name: Build and install
+      working-directory: py_bind
       run: |
-        cd py_bind
-        python setup.prepare
-        python -m build_ext --inplace
-        python -m pip wheel . -w dist/
-        python -m pip install dist/*.whl
-    
+        python setup.py prepare
+        python -m pip wheel . --no-build-isolation --no-deps -w dist/
+        python -m pip install --no-deps --no-index --find-links dist/ optv
+
+    # Away from the sources: conftest.py puts the folder above the tests first in
+    # the path, where the package without its compiled modules would be found.
+    # The tests look for their data relative to their folder, some in liboptv.
+    - name: Copy the tests
+      run: |
+        mkdir -p run/py_bind
+        cp -r py_bind/test run/py_bind/
+        cp -r liboptv run/
+
+    - name: Check that it is the installed package that gets tested
+      working-directory: run/py_bind/test
+      run: |
+        python -c "import conftest, optv.tracker as t; print(t.__file__); assert 'site-packages' in t.__file__"
+
     - name: Test
-      run: |
-        python -m pytest py_bind/test/
+      working-directory: run/py_bind/test
+      run: python -X faulthandler -m pytest -v

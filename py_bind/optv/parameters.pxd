@@ -15,7 +15,11 @@ cdef extern from "optv/parameters.h":
         double dvymax, dvymin, dvzmax, dvzmin
         int dsumg, dn, dnx, dny, add
     
+    cdef enum:
+        SEQ_FNAME_MAX_LEN
+
     ctypedef struct sequence_par:
+        int num_cams
         char ** img_base_name
         int first, last
         
