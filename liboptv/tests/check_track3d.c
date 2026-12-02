@@ -9,8 +9,11 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <math.h>
+#include <time.h>
 #include "track.h"
 #include "track3d.h"
+#include "optv_mem.h"
+#include <string.h>
 #include "calibration.h"
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -319,6 +322,274 @@ START_TEST(test_candidates_in_3d_nearest)
 }
 END_TEST
 
+/* The linking as it was before the search grid, for comparison. */
+static int reference_link_frames(frame *prev, frame *curr, frame *next, track_par *tpar) {
+    int i, d, k;
+    int orig_parts = curr->num_parts;
+    int cand_indices[TRACK_CANDS_MAX];
+    float decis[TRACK_CANDS_MAX];
+    int linkdecis[TRACK_CANDS_MAX];
+    vec3d predicted, vel;
+    int nvel;
+    int count1 = 0;  // Count of links established in level 1
+
+    double dx = tpar->dvxmax;
+    double dy = tpar->dvymax;
+    double dz = tpar->dvzmax;
+
+    // Level 1: Particles with previous links
+    for (i = 0; i < orig_parts; i++) {
+        P *curr_path_inf = &curr->path_info[i];
+        if (curr_path_inf->prev < 0) continue;
+        int prev_idx = curr_path_inf->prev;
+        if (prev_idx < 0 || prev_idx >= prev->num_parts) continue;
+        P *prev_path_inf = &prev->path_info[prev_idx];
+        for (d = 0; d < 3; d++)
+            predicted[d] = 2 * curr_path_inf->x[d] - prev_path_inf->x[d];
+        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, get_track_candidates());
+        for (k = 0; k < num_cands; k++) {
+            float acc = 0.0;
+            for (d = 0; d < 3; d++) {
+                float diff = curr_path_inf->x[d] - 2 * next->path_info[cand_indices[k]].x[d] + prev_path_inf->x[d];
+                acc += diff * diff;
+            }
+            decis[k] = sqrtf(acc);
+            linkdecis[k] = cand_indices[k];
+        }
+        if (num_cands > 1) {
+            sort(num_cands, decis, linkdecis);
+        }
+        if (num_cands > 0 && next->path_info[linkdecis[0]].prev < 0) {
+            curr_path_inf->next = linkdecis[0];
+            next->path_info[linkdecis[0]].prev = i;
+            count1++;
+        } else {
+            curr_path_inf->next = -1;
+        }
+    }
+
+    // Level 2: No previous link, but neighbors have previous links
+    for (i = 0; i < orig_parts; i++) {
+        P *curr_path_inf = &curr->path_info[i];
+        if (curr_path_inf->prev >= 0 || curr_path_inf->next >= 0) continue;
+        nvel = 0;
+        for (d = 0; d < 3; d++) vel[d] = 0.0;
+        for (int j = 0; j < orig_parts; j++) {
+            if (j == i) continue;
+            P *nbr = &curr->path_info[j];
+            if (fabs(nbr->x[0] - curr_path_inf->x[0]) < dx &&
+                fabs(nbr->x[1] - curr_path_inf->x[1]) < dy &&
+                fabs(nbr->x[2] - curr_path_inf->x[2]) < dz &&
+                nbr->prev >= 0) {
+                for (d = 0; d < 3; d++)
+                    vel[d] += nbr->x[d] - prev->path_info[nbr->prev].x[d];
+                nvel++;
+            }
+        }
+        if (nvel == 0) continue;
+        for (d = 0; d < 3; d++) vel[d] /= nvel;
+        for (d = 0; d < 3; d++)
+            predicted[d] = curr_path_inf->x[d] + vel[d];
+        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, get_track_candidates());
+        for (k = 0; k < num_cands; k++) {
+            float acc = 0.0;
+            for (d = 0; d < 3; d++) {
+                float diff = curr_path_inf->x[d] - 2 * next->path_info[cand_indices[k]].x[d] + predicted[d];
+                acc += diff * diff;
+            }
+            decis[k] = sqrtf(acc);
+            linkdecis[k] = cand_indices[k];
+        }
+        if (num_cands > 1) {
+            sort(num_cands, decis, linkdecis);
+        }
+        if (num_cands > 0 && next->path_info[linkdecis[0]].prev < 0) {
+            curr_path_inf->next = linkdecis[0];
+            next->path_info[linkdecis[0]].prev = i;
+            count1++;
+        } else {
+            curr_path_inf->next = -1;
+        }
+    }
+
+    // Level 3: No previous link, no neighbors with previous links
+    for (i = 0; i < orig_parts; i++) {
+        P *curr_path_inf = &curr->path_info[i];
+        if (curr_path_inf->prev >= 0 || curr_path_inf->next >= 0) continue;
+        for (d = 0; d < 3; d++)
+            predicted[d] = curr_path_inf->x[d];
+        int num_cands = find_candidates_in_3d(next, predicted, dx, dy, dz, cand_indices, get_track_candidates());
+        for (k = 0; k < num_cands; k++) {
+            float acc = 0.0;
+            for (d = 0; d < 3; d++) {
+                float diff = curr_path_inf->x[d] - 2 * next->path_info[cand_indices[k]].x[d] + predicted[d];
+                acc += diff * diff;
+            }
+            decis[k] = sqrtf(acc);
+            linkdecis[k] = cand_indices[k];
+        }
+        if (num_cands > 1) {
+            sort(num_cands, decis, linkdecis);
+        }
+        if (num_cands > 0 && next->path_info[linkdecis[0]].prev < 0) {
+            curr_path_inf->next = linkdecis[0];
+            next->path_info[linkdecis[0]].prev = i;
+            count1++;
+        } else {
+            curr_path_inf->next = -1;
+        }
+    }
+    return count1;
+}
+
+static double uniform(double a, double b) { return a + (b - a) * (rand() / (RAND_MAX + 1.0)); }
+
+/* Random frames, some particles in clusters, at the same places, or without a
+   position, the previous links partly set. */
+static void random_frame(frame *f, int num, double size, int nprev) {
+    int i;
+    frame_init(f, 1, num > 0 ? num : 1);
+    f->num_parts = (rand() % 10 == 0) ? -1 : num;
+    for (i = 0; i < num; i++) {
+        P *p = &f->path_info[i];
+        int kind = rand() % 20;
+        if (kind == 0 && i > 0) *p = f->path_info[rand() % i];       /* the same */
+        else if (kind == 1) { p->x[0] = NAN; p->x[1] = 0; p->x[2] = 0; }
+        else if (kind < 6) {                                            /* a cluster */
+            p->x[0] = uniform(0, 0.3); p->x[1] = uniform(0, 0.3); p->x[2] = uniform(0, 0.3);
+        } else {
+            p->x[0] = uniform(-size, size); p->x[1] = uniform(-size, size); 
+            p->x[2] = uniform(-size/3, size/3);
+        }
+        p->prev = (nprev > 0 && rand() % 3) ? rand() % nprev : -1;
+        p->next = -2;
+    }
+}
+
+/* The search grid finds what looking at all particles finds: same links. */
+START_TEST(test_link_frames_unchanged)
+{
+    int trial, i, links, ref_links, n[3];
+    frame f[3], g[3];
+    track_par tpar;
+    double boxes[] = {0.05, 0.4, 1.5, 6., 0., -1., INFINITY, NAN};
+    
+    srand(7);
+    for (trial = 0; trial < 4000; trial++) {
+        for (i = 0; i < 3; i++) n[i] = rand() % (trial % 50 == 0 ? 3000 : 300);
+        random_frame(&f[0], n[0], 5., 0);
+        random_frame(&f[1], n[1], 5., f[0].num_parts);
+        random_frame(&f[2], n[2], 5., 0);
+        for (i = 0; i < 3; i++) {
+            frame_init(&g[i], 1, n[i] > 0 ? n[i] : 1);
+            g[i].num_parts = f[i].num_parts;
+            if (n[i] > 0) memcpy(g[i].path_info, f[i].path_info, n[i] * sizeof(P));
+        }
+        tpar.dvxmax = boxes[rand() % 4];
+        tpar.dvymax = (rand() % 6) ? tpar.dvxmax : boxes[rand() % 8];
+        tpar.dvzmax = (rand() % 6) ? tpar.dvxmax : boxes[rand() % 8];
+        set_track_candidates(1 + rand() % ((rand() % 4) ? 6 : 64));
+        
+        ref_links = reference_link_frames(&f[0], &f[1], &f[2], &tpar);
+        links = track3d_link_frames(&g[0], &g[1], &g[2], &tpar);
+        
+        fail_unless(links == ref_links, "trial %d: %d links in place of %d", 
+            trial, links, ref_links);
+        for (i = 0; i < n[1]; i++) 
+            fail_unless(g[1].path_info[i].next == f[1].path_info[i].next, 
+                "trial %d: particle %d", trial, i);
+        for (i = 0; i < n[2]; i++) 
+            fail_unless(g[2].path_info[i].prev == f[2].path_info[i].prev, 
+                "trial %d: particle %d of next", trial, i);
+        for (i = 0; i < 3; i++) { free_frame(&f[i]); free_frame(&g[i]); }
+    }
+    set_track_candidates(MAX_CANDS);
+}
+END_TEST
+
+/* Previous links to particles that the previous frame doesn't have are ignored,
+   also those of neighbours. They used to be read out of bounds. */
+START_TEST(test_link_frames_bad_prev)
+{
+    frame f[3];
+    track_par tpar = {0};
+    int i;
+    
+    for (i = 0; i < 3; i++) {
+        frame_init(&f[i], 1, 4);
+        f[i].num_parts = 2;
+    }
+    for (i = 0; i < 2; i++) {
+        vec_set(f[0].path_info[i].x, i, 0, 0);
+        vec_set(f[1].path_info[i].x, i + 0.1, 0, 0);
+        vec_set(f[2].path_info[i].x, i + 0.2, 0, 0);
+        f[1].path_info[i].next = f[2].path_info[i].prev = -2;
+    }
+    f[1].path_info[0].prev = 1000;  /* neither exists */
+    f[1].path_info[1].prev = -1;
+    tpar.dvxmax = tpar.dvymax = tpar.dvzmax = 5;
+    
+    fail_unless(track3d_link_frames(&f[0], &f[1], &f[2], &tpar) >= 0);
+    fail_unless(f[1].path_info[1].next >= 0);
+    for (i = 0; i < 3; i++) free_frame(&f[i]);
+}
+END_TEST
+
+/* Many particles far apart along one direction: boxes of the size of the search 
+   box would be too many there, so they are made larger. Before, the rest of the
+   particles were all put into the last box, and searched one by one. */
+START_TEST(test_link_frames_long_scene)
+{
+    enum { N = 400000 };
+    frame f[3];
+    track_par tpar = {0};
+    int i, k;
+    clock_t start;
+    double seconds;
+    
+    for (k = 0; k < 3; k++) {
+        frame_init(&f[k], 1, N);
+        f[k].num_parts = N;
+        for (i = 0; i < N; i++) {
+            vec_set(f[k].path_info[i].x, i + 0.01*k, 0, 0);
+            f[k].path_info[i].prev = -1;
+            f[k].path_info[i].next = -2;
+        }
+    }
+    tpar.dvxmax = tpar.dvymax = tpar.dvzmax = 0.1;
+    
+    start = clock();
+    fail_unless(track3d_link_frames(&f[0], &f[1], &f[2], &tpar) == N);
+    seconds = (double) (clock() - start) / CLOCKS_PER_SEC;
+    fail_unless(seconds < 20, "%.1f s", seconds);   /* 0.1 s; over 120 before */
+    for (i = 0; i < N; i++) fail_unless(f[1].path_info[i].next == i);
+    for (k = 0; k < 3; k++) free_frame(&f[k]);
+}
+END_TEST
+
+/* Running out of memory is reported, and the budget is given back. */
+START_TEST(test_link_frames_memory)
+{
+    frame f[3];
+    track_par tpar = {0};
+    size_t before;
+    int i;
+    
+    srand(8);
+    for (i = 0; i < 3; i++) random_frame(&f[i], 2000, 5., i ? 2000 : 0);
+    tpar.dvxmax = tpar.dvymax = tpar.dvzmax = 0.4;
+    before = optv_mem_reserved();
+    optv_set_memory_limit(before + 1000);
+    fail_unless(track3d_link_frames(&f[0], &f[1], &f[2], &tpar) == -1);
+    fail_unless(optv_error_is_memory());
+    optv_set_memory_limit(0);
+    fail_unless(optv_mem_reserved() == before);
+    fail_unless(track3d_link_frames(&f[0], &f[1], &f[2], &tpar) >= 0);
+    fail_unless(optv_mem_reserved() == before);
+    for (i = 0; i < 3; i++) free_frame(&f[i]);
+}
+END_TEST
+
 Suite *track3d_suite(void)
 {
     Suite *s;
@@ -330,6 +601,11 @@ Suite *track3d_suite(void)
     tc_core = tcase_create("core test");
     tcase_add_test(tc_core, test_track3d_no_add);
     tcase_add_test(tc_core, test_candidates_in_3d_nearest);
+    tcase_add_test(tc_core, test_link_frames_unchanged);
+    tcase_add_test(tc_core, test_link_frames_memory);
+    tcase_add_test(tc_core, test_link_frames_bad_prev);
+    tcase_add_test(tc_core, test_link_frames_long_scene);
+    tcase_set_timeout(tc_core, 300);
     suite_add_tcase(s, tc_core);
 
     tc_core = tcase_create("test_cavity");
