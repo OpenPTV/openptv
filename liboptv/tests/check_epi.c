@@ -313,6 +313,98 @@ START_TEST(test_find_candidate)
 }
 END_TEST
 
+START_TEST(test_find_candidate_dense)
+{
+    /* There is no cap on candidates: 500 targets on the epipolar line are
+       all found (the legacy limit was 200). */
+    enum { N = 500 };
+    int i, count, cam;
+    target *pix = (target *) malloc(N * sizeof(target));
+    coord_2d *crd = (coord_2d *) malloc(N * sizeof(coord_2d));
+    candidate *cand = (candidate *) malloc(N * sizeof(candidate));
+    
+    Exterior test_Ex = {0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 
+        {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
+    Interior test_I = {0.0, 0.0, 100.0};
+    Glass test_G = {0.0, 0.0, 50.0};
+    ap_52 test_addp = {0., 0., 0., 0., 0., 1., 0.};
+    Calibration test_cal = {test_Ex, test_I, test_G, test_addp};
+    volume_par test_vpar = {
+        {-250., 250.}, {-100., -100.}, {100., 100.}, 0.01, 0.3, 0.3, 0.01, 1.0, 33
+    };
+    control_par *test_cpar = new_control_par(4);
+    
+    for (cam = 0; cam < 4; cam++) {
+        sprintf(test_cpar->img_base_name[cam], "cam%d", cam + 1);
+        sprintf(test_cpar->cal_img_base_name[cam], "cal/cam%d.tif", cam + 1);
+    }
+    test_cpar->imx = 1280;
+    test_cpar->imy = 1024;
+    test_cpar->pix_x = 0.02;
+    test_cpar->pix_y = 0.02;
+    test_cpar->mm->n1 = 1;
+    test_cpar->mm->n2[0] = 1.49;
+    test_cpar->mm->n3 = 1.33;
+    test_cpar->mm->d[0] = 5;
+    
+    for (i = 0; i < N; i++) {
+        pix[i].pnr = i; pix[i].n = 10; pix[i].nx = 3; pix[i].ny = 3;
+        pix[i].sumg = 100; pix[i].tnr = -999;
+        crd[i].pnr = i;
+        crd[i].x = crd[i].y = i * 0.01;   /* x-sorted, on the diagonal */
+        pix[i].x = crd[i].x; pix[i].y = crd[i].y;
+    }
+    
+    count = find_all_candidates(crd, pix, N, -10., -10., 10., 10., 10, 3, 3, 100,
+        cand, &test_vpar, test_cpar, &test_cal);
+    fail_unless(count == N, "found %d candidates of %d", count, N);
+    
+    /* The other one is for callers who have room for MAXCAND. */
+    for (i = MAXCAND; i < N; i++) cand[i].pnr = -5;
+    count = find_candidate(crd, pix, N, -10., -10., 10., 10., 10, 3, 3, 100,
+        cand, &test_vpar, test_cpar, &test_cal);
+    fail_unless(count == MAXCAND);
+    for (i = 0; i < MAXCAND; i++) fail_unless(cand[i].pnr == i);
+    for (i = MAXCAND; i < N; i++) fail_unless(cand[i].pnr == -5);
+    
+    free_control_par(test_cpar);
+    free(pix); free(crd); free(cand);
+}
+END_TEST
+
+/* Every candidate is found wherever its window starts. The binary search used
+   to overshoot by up to log2(num), of which only 12 were compensated. */
+START_TEST(test_find_candidate_large)
+{
+    enum { N = 24575 };
+    int i, found = 0;
+    static target pix[N];
+    static coord_2d crd[N];
+    candidate cand[8];
+    Calibration cal = {
+        {0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 
+            {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}},
+        {0.0, 0.0, 100.0}, {0.0, 0.0, 50.0}, {0., 0., 0., 0., 0., 1., 0.}};
+    volume_par vpar = {
+        {-250., 250.}, {-100., -100.}, {100., 100.}, 0.01, 0.01, 0.01, 0.01, 4e-5, 33
+    };
+    control_par *cpar = new_control_par(4);
+    cpar->imx = 1280; cpar->imy = 1024; cpar->pix_x = cpar->pix_y = 0.02;
+    
+    for (i = 0; i < N; i++) {
+        pix[i].pnr = crd[i].pnr = i; 
+        pix[i].n = 10; pix[i].nx = pix[i].ny = 3; pix[i].sumg = 100; 
+        crd[i].x = -10. + i*8e-4; crd[i].y = 0;
+    }
+    /* a window that holds target i only */
+    for (i = 0; i < N; i++)
+        found += (find_candidate(crd, pix, N, crd[i].x - 2e-4, 0, 
+            crd[i].x + 2e-4, 1e-9, 10, 3, 3, 100, cand, &vpar, cpar, &cal) == 1);
+    fail_unless(found == N, "found %d of %d", found, N);
+    free_control_par(cpar);
+}
+END_TEST
+
 Suite* fb_suite(void) {
     Suite *s = suite_create ("epi");
     
@@ -321,6 +413,8 @@ Suite* fb_suite(void) {
     tcase_add_test(tc, test_epi_mm_perpendicular);
     tcase_add_test(tc, test_epi_mm);    
     tcase_add_test(tc, test_find_candidate);
+    tcase_add_test(tc, test_find_candidate_dense);
+    tcase_add_test(tc, test_find_candidate_large);
     
     suite_add_tcase (s, tc);   
     return s;

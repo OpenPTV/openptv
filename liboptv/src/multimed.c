@@ -18,6 +18,7 @@ Routines contained:     -
 
 ****************************************************************************/
 
+#include "optv_mem.h"
 #include "multimed.h"
 
 /*  multimed_nlay() creates the Xq,Yq points for each X,Y point in the image space
@@ -312,10 +313,19 @@ void init_mmlut (volume_par *vpar, control_par *cpar, Calibration *cal) {
   
       /* fill mmlut structure */
       Ri = (double *) malloc (nr * sizeof (double));
+      Zi = (double *) malloc (nz * sizeof (double));
+      if (data == NULL || Ri == NULL || Zi == NULL) {
+          /* Not used if it's not there. */
+          free(data);
+          free(Ri);
+          free(Zi);
+          optv_set_memory_error("Out of memory allocating the lookup table of "
+              "%d x %d.", nr, nz);
+          return;
+      }
       for (i = 0; i < nr; i++)
         Ri[i] = i*rw;
 
-      Zi = (double *) malloc (nz * sizeof (double));
       for (i = 0; i < nz; i++)
         Zi[i] = Zmin_t + i*rw;
 
@@ -326,6 +336,19 @@ void init_mmlut (volume_par *vpar, control_par *cpar, Calibration *cal) {
         } /* nr */
       } /* nz */
     
+      /* R = 0 row: multimed_r_nlay returns its placeholder 1.0 at r == 0
+         (the factor multiplies r there, so any value is exact for that
+         point), but bilinear interpolation across the first radial cell
+         would pull every point within rw of the axis toward 1.0. The factor
+         is even in r, f = a + b r^2 + O(r^4), so f(0) = (4 f(rw) - f(2 rw))/3. */
+      if (nr >= 3) {
+        for (j = 0; j < nz; j++)
+          data[j] = (4.0*data[nz + j] - data[2*nz + j]) / 3.0;
+      } else if (nr == 2) {
+        for (j = 0; j < nz; j++)
+          data[j] = data[nz + j];
+      }
+
       free (Ri);
       free (Zi);
       cal->mmlut.data = data;
@@ -348,6 +371,8 @@ double get_mmf_from_mmlut (Calibration *cal, vec3d pos){
     rw = cal->mmlut.rw;
   
     vec_subt(pos, cal->mmlut.origin, temp);
+    /* Below the table. Checked here, as converting -1 < sz < 0 to int gives 0. */
+    if (temp[2] < 0) return (0);
     sz = temp[2]/rw;
     iz = (int) sz;
     sz -= iz;
@@ -361,10 +386,15 @@ double get_mmf_from_mmlut (Calibration *cal, vec3d pos){
     nz = cal->mmlut.nz;
     nr = cal->mmlut.nr;
     
-    /* check whether point is inside camera's object volume */
-    if (ir > nr)
+    /* check whether point is inside camera's object volume: all four
+       bilinear corners (ir..ir+1, iz..iz+1) must be table entries. The old
+       test (ir > nr, iz > nz) accepted the top row and the row above it,
+       where the "z+1" corners wrap into the next radial row, and at one
+       corner read one element past the end. Returning 0 makes the caller
+       fall back to the iterative solve. */
+    if (ir < 0 || ir + 1 > nr - 1)
         return (0);
-    if (iz < 0  ||  iz > nz)
+    if (iz < 0 || iz + 1 > nz - 1)
         return (0);
   
     /* bilinear interpolation in r/z box */
@@ -379,7 +409,7 @@ double get_mmf_from_mmlut (Calibration *cal, vec3d pos){
     /* 2. check wther point is inside camera's object volume */
     /* important for epipolar line computation */
     for (i = 0; i < 4; i++)
-        if (v4[i] < 0  ||  v4[i] > nr*nz)
+        if (v4[i] < 0  ||  v4[i] >= nr*nz)
             return (0);
     
     /* interpolate */

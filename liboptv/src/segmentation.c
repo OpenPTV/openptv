@@ -17,8 +17,164 @@ Description:
 #include "segmentation.h"
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
+#include "optv_mem.h"
 
-typedef short targpix[2];
+typedef int targpix[2];
+
+#define SEG_HINT "Reduce the image size or search area, or raise the grey " \
+    "value threshold so fewer targets are detected."
+
+#define USUAL_TARGETS 20480
+
+/* What is reserved of the memory budget during one detection. All of it is given
+   back in the end, when only the targets remain, which belong to the caller. */
+static int reserve(size_t bytes, size_t *held, const char *what) {
+    if (!optv_mem_reserve(bytes, what, SEG_HINT)) return 0;
+    *held += bytes;
+    return 1;
+}
+
+/* grow_targets() makes the output array hold at least `need` targets. */
+static int grow_targets(target **pix, int *cap, int need, size_t *held) {
+    int newcap = (*cap < INT_MAX / 2) ? *cap * 2 : INT_MAX;
+    target *tmp;
+    
+    if (newcap < need) newcap = need;
+    
+    /* Start with room for most images, if there's memory: growing copies. */
+    if (*cap == 0 && newcap < USUAL_TARGETS) {
+        newcap = USUAL_TARGETS;
+        if (!optv_mem_check((size_t) newcap * sizeof(target), "", "")) 
+            newcap = (need < 1024) ? 1024 : need;
+        optv_clear_error();
+    }
+    
+    if (!reserve((size_t) (newcap - *cap) * sizeof(target), held,
+            "the detected targets array")) return 0;
+    tmp = (target *) realloc(*pix, (size_t) newcap * sizeof(target));
+    if (tmp == NULL) {
+        optv_set_memory_error("Out of memory growing the detected targets array to "
+            "%d targets. %s", newcap, SEG_HINT);
+        return 0;
+    }
+    *pix = tmp;
+    *cap = newcap;
+    return 1;
+}
+
+/* grow_waitlist() doubles the connectivity search queue. */
+static int grow_waitlist(targpix **wl, int *cap, size_t *held) {
+    targpix *tmp;
+    
+    if (!reserve((size_t) *cap * sizeof(targpix), held, 
+            "the connectivity search list")) return 0;
+    tmp = (targpix *) realloc(*wl, (size_t) *cap * 2 * sizeof(targpix));
+    if (tmp == NULL) {
+        optv_set_memory_error("Out of memory growing the connectivity search list. "
+            "A single target blob is too large: raise the grey value "
+            "threshold or lower the discontinuity limit.");
+        return 0;
+    }
+    *wl = tmp;
+    *cap *= 2;
+    return 1;
+}
+
+static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p, int fixed, size_t *held);
+static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p, int fixed, size_t *held);
+
+/* Legacy interfaces: the caller owns a buffer of unknown size, which is not
+   grown and can't be checked. */
+int targ_rec (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
+{
+    int cap = INT_MAX, n;
+    size_t held = 0;
+    n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap, 1, &held);
+    optv_mem_release(held);
+    return n;
+}
+
+/* targ_rec_n() is targ_rec() into a buffer of room for max_targets. If there are more,
+   nothing is written beyond and it returns -1, with optv_last_error() saying so. */
+int targ_rec_n (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[], int max_targets)
+{
+    int cap = max_targets, n;
+    size_t held = 0;
+    n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap, 1, &held);
+    optv_mem_release(held);
+    return n;
+}
+
+int peak_fit (unsigned char *img, target_par *targ_par, int xmin, int xmax, 
+    int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
+{
+    int cap = INT_MAX, n;
+    size_t held = 0;
+    n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap, 1, &held);
+    optv_mem_release(held);
+    return n;
+}
+
+/* peak_fit_n() is peak_fit() into a buffer of room for max_targets. If there are more,
+   nothing is written beyond and it returns -1, with optv_last_error() saying so. */
+int peak_fit_n (unsigned char *img, target_par *targ_par, int xmin, int xmax, 
+    int ymin, int ymax, control_par *cpar, int num_cam, target pix[], int max_targets)
+{
+    int cap = max_targets, n;
+    size_t held = 0;
+    n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        &pix, &cap, 1, &held);
+    optv_mem_release(held);
+    return n;
+}
+
+/* targ_rec_alloc() is targ_rec() with no limit on the number of targets: it
+   allocates the output array itself, sized to what is found.
+
+   Arguments as for targ_rec(), and:
+   target **pix - receives a malloc'ed array of the targets found. The caller
+       frees it. Set to NULL on failure.
+   
+   Returns: number of targets found, or -1 on failure (out of memory or over
+   the memory budget); optv_last_error() then explains what to reduce.
+*/
+int targ_rec_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target **pix)
+{
+    int cap = 0, n;
+    size_t held = 0;
+    *pix = NULL;
+    n = targ_rec_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        pix, &cap, 0, &held);
+    optv_mem_release(held);
+    if (n < 0) { free(*pix); *pix = NULL; }
+    return n;
+}
+
+/* peak_fit_alloc() is peak_fit() with the same dynamic output as 
+   targ_rec_alloc(). */
+int peak_fit_alloc (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target **pix)
+{
+    int cap = 0, n;
+    size_t held = 0;
+    *pix = NULL;
+    n = peak_fit_impl(img, targ_par, xmin, xmax, ymin, ymax, cpar, num_cam,
+        pix, &cap, 0, &held);
+    optv_mem_release(held);
+    if (n < 0) { free(*pix); *pix = NULL; }
+    return n;
+}
 
 
 /*  targ_rec() thresholding and center of gravity with a peak fitting technique 
@@ -42,11 +198,13 @@ Returns:
     number of targets found.
 */
 
-int targ_rec (unsigned char *img, target_par *targ_par, int xmin, 
-    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, target pix[])
+static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p, int fixed, size_t *held)
 {
+    target *pix = *pix_p;
     register int  i, j, m;
-    int           n=0, n_wait=0, n_targets=0, sumg;
+    int           n=0, n_wait=0, next_wait=0, n_targets=0, sumg;
     int           numpix;
     int           thres, disco;
     int           xa,ya,xb,yb, x4[4],y4[4], xn,yn, nx, ny; 
@@ -55,21 +213,43 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
 
     register unsigned char    gv, gvref;
 
-    targpix waitlist[2048];
+    targpix *waitlist;
+    int wl_cap = 2048;
 
     /* avoid many dereferences */
     int imx, imy;
     imx = cpar->imx;
     imy = cpar->imy;
 
+    if (num_cam < 0 || num_cam > 3) {
+        optv_set_error("Target recognition is for cameras 0 to 3 and not %d.",
+            num_cam);
+        return -1;
+    }
+    /* Pixels of the whole image are numbered by an int. */
+    if (imx < 1 || imy < 1 || imx > INT_MAX / imy) {
+        optv_set_error("Target recognition is not possible for an image of "
+            "%d x %d pixels.", imx, imy);
+        return -1;
+    }
     thres = targ_par->gvthres[num_cam];
     disco = targ_par->discont;
     
     // printf("thres %d disco %d \n", thres, disco);
 
     /* copy image to a temporary mask */
-    img0 = (unsigned char *) calloc (imx*imy, 1);
-    memcpy(img0, img, imx*imy);
+    if (!reserve((size_t) imx * imy + wl_cap * sizeof(targpix), held, 
+            "the image working copy")) return -1;
+    img0 = (unsigned char *) calloc ((size_t) imx*imy, 1);
+    waitlist = (targpix *) malloc(wl_cap * sizeof(targpix));
+    if (img0 == NULL || waitlist == NULL) {
+        free(img0);
+        free(waitlist);
+        optv_set_memory_error("Out of memory copying a %dx%d image for target "
+            "recognition.", imx, imy);
+        return -1;
+    }
+    memcpy(img0, img, (size_t) imx*imy);
 
     // printf("in segmentation.c memcpy succeded\n");
 
@@ -103,16 +283,16 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
             x = (xn) * gv;
             y = yn * gv;
             numpix = 1;
-            waitlist[0][0] = j;  waitlist[0][1] = i;  n_wait = 1;
+            waitlist[0][0] = j;  waitlist[0][1] = i;  n_wait = 1;  next_wait = 0;
 
 
-            while (n_wait > 0) {
-                gvref = *(img + imx*(waitlist[0][1]) + (waitlist[0][0]));
+            while (next_wait < n_wait) {
+                gvref = *(img + imx*(waitlist[next_wait][1]) + (waitlist[next_wait][0]));
 
-                x4[0] = waitlist[0][0] - 1;  y4[0] = waitlist[0][1];
-                x4[1] = waitlist[0][0] + 1;  y4[1] = waitlist[0][1];
-                x4[2] = waitlist[0][0];  y4[2] = waitlist[0][1] - 1;
-                x4[3] = waitlist[0][0];  y4[3] = waitlist[0][1] + 1;
+                x4[0] = waitlist[next_wait][0] - 1;  y4[0] = waitlist[next_wait][1];
+                x4[1] = waitlist[next_wait][0] + 1;  y4[1] = waitlist[next_wait][1];
+                x4[2] = waitlist[next_wait][0];  y4[2] = waitlist[next_wait][1] - 1;
+                x4[3] = waitlist[next_wait][0];  y4[3] = waitlist[next_wait][1] + 1;
 
 
                 for (n=0; n<4; n++) {
@@ -140,6 +320,19 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
                             ya = yn;
                         if (yn > yb)
                             yb = yn;
+                        if (n_wait >= wl_cap) {
+                            /* Not by their own addresses, which would have them
+                               reloaded on each use. */
+                            targpix *longer = waitlist;
+                            int longer_cap = wl_cap;
+                            if (!grow_waitlist(&longer, &longer_cap, held)) {
+                                free(img0);
+                                free(waitlist);
+                                return -1;
+                            }
+                            waitlist = longer;
+                            wl_cap = longer_cap;
+                        }
                         waitlist[n_wait][0] = xn;   waitlist[n_wait][1] = yn;
                         
                         /* Coordinates are weighted by grey value, normed 
@@ -152,12 +345,7 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
                       }
                 }
 
-                n_wait--;
-                for (m=0; m<n_wait; m++) {
-                    waitlist[m][0] = waitlist[m+1][0];
-                    waitlist[m][1] = waitlist[m+1][1];
-                }
-                waitlist[n_wait][0] = 0;  waitlist[n_wait][1] = 0;
+                next_wait++;
 
             }   /*  end of while-loop  */
 
@@ -177,6 +365,19 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
                && (ny >= targ_par->nymin) && (ny <= targ_par->nymax)
                && (sumg > targ_par->sumg_min) )
               {
+                    if (n_targets >= *cap_p) {
+                        if (fixed) {
+                            optv_set_error("More targets than there is room for %d.", *cap_p);
+                            free(img0); free(waitlist);
+                            return -1;
+                        }
+                        if (!grow_targets(pix_p, cap_p, n_targets + 1, held)) {
+                            free(img0);
+                            free(waitlist);
+                            return -1;
+                        }
+                        pix = *pix_p;
+                    }
                     pix[n_targets].n = numpix;
                     pix[n_targets].nx = nx;
                     pix[n_targets].ny = ny;
@@ -200,8 +401,17 @@ int targ_rec (unsigned char *img, target_par *targ_par, int xmin,
           } /*  end of if-loop  */
     }
     free(img0);
+    free(waitlist);
     /* protect pix from zero memory */
     if (n_targets < 1){
+        if (*cap_p < 1) {
+            if (fixed) {
+                optv_set_error("More targets than there is room for %d.", *cap_p);
+                return -1;
+            }
+            if (!grow_targets(pix_p, cap_p, 1, held)) return -1;
+            pix = *pix_p;
+        }
         pix[0].n = 1;
         pix[0].nx = 1;
         pix[0].ny = 1;
@@ -241,11 +451,14 @@ Returns:
     number of targets found.
 */
 
-int peak_fit (unsigned char *img, target_par *targ_par, int xmin, int xmax, 
-int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
+static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin, 
+    int xmax, int ymin, int ymax, control_par *cpar, int num_cam, 
+    target **pix_p, int *cap_p, int fixed, size_t *held)
+{
+    target *pix = *pix_p;
     int imx, imy; /* save dereferencing of same in cpar */
     int           n_peaks=0;        /* # of peaks detected */
-    int           n_wait;               /* size of waitlist for connectivity */
+    int           n_wait, next_wait;    /* size of waitlist for connectivity, next in it */
     int           x8[4], y8[4];         /* neighbours for connectivity */
     int           p2;               /* considered point number */
     int           thres, disco;
@@ -260,21 +473,44 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
     unsigned char gv, gvref;      /* current and reference greyvalue */
     unsigned char gv1, gv2;           /* greyvalues for profile test */
     double        x1,x2,y1,y2,s12;    /* values for profile test */
-    short         *label_img;           /* target number labeling */
+    int           *label_img;           /* target number labeling */
     /* the following were not assigned, probably from globals */
-    int nmax = 1024; 
+    int peaks_cap = 1024;   /* grows as needed, there is no peak limit */
     peak          *peaks, *ptr_peak;    /* detected peaks */
-    targpix       waitlist[2048];     /* pix to be tested for connectivity */
+    targpix       *waitlist;          /* pix to be tested for connectivity */
+    int           wl_cap = 2048;
 
     imx = cpar->imx;
     imy = cpar->imy;
 
+    if (num_cam < 0 || num_cam > 3) {
+        optv_set_error("Target recognition is for cameras 0 to 3 and not %d.",
+            num_cam);
+        return -1;
+    }
+    /* Pixels of the whole image are numbered by an int. */
+    if (imx < 1 || imy < 1 || imx > INT_MAX / imy) {
+        optv_set_error("Target recognition is not possible for an image of "
+            "%d x %d pixels.", imx, imy);
+        return -1;
+    }
     thres = targ_par->gvthres[num_cam];
     disco = targ_par->discont;
 
     /* allocate memory */
-    label_img = (short *) calloc (imx*imy, sizeof(short));
-    peaks = (peak *) calloc (4*nmax, sizeof(peak));
+    if (!reserve((size_t) imx * imy * sizeof(int) + peaks_cap * sizeof(peak) +
+            wl_cap * sizeof(targpix), held, "the image labeling buffer")) return -1;
+    label_img = (int *) calloc ((size_t) imx*imy, sizeof(int));
+    peaks = (peak *) calloc (peaks_cap, sizeof(peak));
+    waitlist = (targpix *) malloc(wl_cap * sizeof(targpix));
+    if (label_img == NULL || peaks == NULL || waitlist == NULL) {
+        free(label_img);
+        free(peaks);
+        free(waitlist);
+        optv_set_memory_error("Out of memory labeling a %dx%d image for target "
+            "recognition.", imx, imy);
+        return -1;
+    }
     ptr_peak = peaks;
 
 
@@ -300,6 +536,28 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
            &&   gv >= *(img + n+imx+1) )
             {
               /* label peak in label_img, initialize peak */
+              if (n_peaks >= peaks_cap) {
+                  int new_cap = peaks_cap * 2;
+                  peak *tmp;
+                  
+                  if (!reserve((size_t) (new_cap - peaks_cap) * sizeof(peak),
+                          held, "the detected peaks list")) tmp = NULL;
+                  else {
+                      tmp = (peak *) realloc(peaks, new_cap * sizeof(peak));
+                      if (tmp == NULL) 
+                          optv_set_memory_error("Out of memory growing the peaks "
+                              "list to %d peaks. %s", new_cap, SEG_HINT);
+                  }
+                  if (tmp == NULL) {
+                      free(label_img); free(peaks); free(waitlist);
+                      return -1;
+                  }
+                  peaks = tmp;
+                  peaks_cap = new_cap;
+                  memset(peaks + n_peaks, 0, 
+                      (peaks_cap - n_peaks) * sizeof(peak));
+              }
+              ptr_peak = peaks + n_peaks;
               n_peaks++;
               *(label_img + n) = n_peaks;
               ptr_peak->pos = n;
@@ -315,15 +573,15 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
               for (k=0; k<4; k++)   ptr_peak->touch[k] = 0;
               ptr_peak++;
 
-              waitlist[0][0] = j;  waitlist[0][1] = i;  n_wait = 1;
+              waitlist[0][0] = j;  waitlist[0][1] = i;  n_wait = 1;  next_wait = 0;
 
-              while (n_wait > 0) {
-                  gvref = *(img + imx*(waitlist[0][1]) + (waitlist[0][0]));
+              while (next_wait < n_wait) {
+                  gvref = *(img + imx*(waitlist[next_wait][1]) + (waitlist[next_wait][0]));
 
-                  x8[0] = waitlist[0][0] - 1;   y8[0] = waitlist[0][1];
-                  x8[1] = waitlist[0][0] + 1;   y8[1] = waitlist[0][1];
-                  x8[2] = waitlist[0][0];       y8[2] = waitlist[0][1] - 1;
-                  x8[3] = waitlist[0][0];       y8[3] = waitlist[0][1] + 1;
+                  x8[0] = waitlist[next_wait][0] - 1;   y8[0] = waitlist[next_wait][1];
+                  x8[1] = waitlist[next_wait][0] + 1;   y8[1] = waitlist[next_wait][1];
+                  x8[2] = waitlist[next_wait][0];       y8[2] = waitlist[next_wait][1] - 1;
+                  x8[3] = waitlist[next_wait][0];       y8[3] = waitlist[next_wait][1] + 1;
                   
                   for (k=0; k<4; k++) {
                       yn = y8[k];
@@ -351,17 +609,24 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
                         {
                           *(label_img + imx*yn + xn) = n_peaks;
 
+                          if (n_wait >= wl_cap) {
+                              /* Not by their own addresses, which would have them
+                                 reloaded on each use. */
+                              targpix *longer = waitlist;
+                              int longer_cap = wl_cap;
+                              if (!grow_waitlist(&longer, &longer_cap, held)) {
+                                  free(label_img); free(peaks); free(waitlist);
+                                  return -1;
+                              }
+                              waitlist = longer;
+                              wl_cap = longer_cap;
+                          }
                           waitlist[n_wait][0] = xn; waitlist[n_wait][1] = yn;
                           n_wait++;
                         }
                   }
 
-                  n_wait--;
-                  for (m=0; m<n_wait; m++) {  
-                    waitlist[m][0] = waitlist[m+1][0];
-                    waitlist[m][1] = waitlist[m+1][1];
-                  }
-                  waitlist[n_wait][0] = 0;  waitlist[n_wait][1] = 0;
+                  next_wait++;
               }   /*  end of while-loop  */
             }
     }
@@ -481,6 +746,20 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
         {
           sumg = peaks[i].sumg;
 
+          if (n_target >= *cap_p) {
+              if (fixed) {
+                  optv_set_error("More targets than there is room for %d.", *cap_p);
+                  free(label_img); free(waitlist);
+                  free(peaks);
+                  return -1;
+              }
+              if (!grow_targets(pix_p, cap_p, n_target + 1, held)) {
+                  free(label_img); free(peaks); free(waitlist);
+                  return -1;
+              }
+              pix = *pix_p;
+          }
+
           /* target coordinates */
           pix[n_target].x = 0.5 + peaks[i].x / sumg;
           pix[n_target].y = 0.5 + peaks[i].y / sumg;
@@ -499,6 +778,7 @@ int ymin, int ymax, control_par *cpar, int num_cam, target pix[]){
     
     free (label_img);
     free (peaks);
+    free (waitlist);
 
     return (n_target);
 }

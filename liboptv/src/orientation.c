@@ -7,6 +7,7 @@
  *     Fluids, vol. 15, pp. 133-146, 1993.     
  */
 
+#include "optv_mem.h"
 #include "orientation.h"
 #include "calibration.h"
 #include "ray_tracing.h"
@@ -92,9 +93,20 @@ double point_position(vec2d targets[], int num_cams, mm_np *multimed_pars,
     double dtot = 0;
     vec3d point_tot = {0., 0., 0.};
 
-    vec3d* vertices = (vec3d *) calloc(num_cams, sizeof(vec3d));
-    vec3d* directs = (vec3d *) calloc(num_cams, sizeof(vec3d));
+    vec3d few_rays[2*8]; /* for the usual number of cameras */
+    vec3d *vertices = few_rays, *directs, *many_rays = NULL;
     vec3d point;
+    
+    if (num_cams > 8) {
+        many_rays = (vec3d *) malloc(2 * (size_t) num_cams * sizeof(vec3d));
+        if (many_rays == NULL) {
+            optv_set_memory_error("Out of memory allocating rays.");
+            vec_set(res, NAN, NAN, NAN);
+            return NAN;
+        }
+        vertices = many_rays;
+    }
+    directs = vertices + num_cams;
 
     /* Shoot rays from all cameras. */
     for (cam = 0; cam < num_cams; cam++) {
@@ -118,8 +130,7 @@ double point_position(vec2d targets[], int num_cams, mm_np *multimed_pars,
         }
     }
 
-    free(vertices);
-    free(directs);
+    free(many_rays);
 
     vec_scalar_mul(point_tot, 1./num_used_pairs, res);
     return (dtot / num_used_pairs);
@@ -271,7 +282,6 @@ double* orient (Calibration* cal_in, control_par *cpar, int nfix, vec3d fix[],
     double  dm = 0.00001,  drad = 0.0000001;
 
     cal = malloc (sizeof (Calibration));
-    memcpy(cal, cal_in, sizeof (Calibration));
 
     maxsize = nfix*2 + IDT;
     
@@ -283,6 +293,17 @@ double* orient (Calibration* cal_in, control_par *cpar, int nfix, vec3d fix[],
 
     X = malloc(sizeof (*X) * maxsize);
     Xh = malloc(sizeof (*Xh) * maxsize);
+
+    if (cal == NULL || P == NULL || y == NULL || yh == NULL || Xbeta == NULL ||
+        resi == NULL || X == NULL || Xh == NULL)
+    {
+        free(cal); free(P); free(y); free(yh); free(Xbeta); free(resi); 
+        free(X); free(Xh);
+        optv_set_memory_error("Out of memory in the orientation of a camera. "
+            "Reduce the number of reference points (%d).", nfix);
+        return NULL;
+    }
+    memcpy(cal, cal_in, sizeof (Calibration));
 
     for(i = 0; i < maxsize; i++) {
         for(j = 0; j < NPAR; j++) {
@@ -800,6 +821,11 @@ orient_par* read_orient_par(char *filename) {
     }
 
     ret = malloc(sizeof(orient_par));
+    if (ret == NULL) {
+        optv_set_memory_error("Out of memory allocating orientation parameters.");
+        fclose(file);
+        return NULL;
+    }
 
     if (   !(fscanf(file, "%d", &ret->useflag)==1)  /* use every point or every other pt */
         || !(fscanf(file, "%d", &ret->ccflag)==1)   /* change back focal distance */

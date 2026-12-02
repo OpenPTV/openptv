@@ -19,6 +19,7 @@ Description:	       	reads objects, detected by detection etc.,
 ****************************************************************************/
 
 
+#include "optv_mem.h"
 #include "sortgrid.h"
 
 /* sortgrid () is sorting detected target points by back-projection. Three dimensional 
@@ -52,9 +53,17 @@ target* sortgrid (Calibration* cal, control_par *cpar, int nfix, vec3d fix[], in
   double        xp,yp;
       
   /* sorted pix should be just of the same size as fix[] */
-  sorted_pix = (target *) malloc(nfix * sizeof(target));
+  sorted_pix = (target *) calloc(nfix > 0 ? nfix : 1, sizeof(target));
+  if (sorted_pix == NULL) {
+      optv_set_memory_error("Out of memory allocating %d sorted targets. Reduce "
+          "the number of reference points.", nfix);
+      return NULL;
+  }
 
-  for (i=0; i<nfix; i++) sorted_pix[i].pnr = -999;
+  for (i=0; i<nfix; i++) {
+      sorted_pix[i].pnr = -999;
+      sorted_pix[i].tnr = CORRES_NONE;
+  }
 
   
   
@@ -165,7 +174,7 @@ vec3d* read_calblock(int *num_points, char* filename) {
     FILE* fpp = NULL;
     int	dummy, k = 0;
     vec3d fix;
-    vec3d *ret = (vec3d *) malloc(1); /* reallocated every line */
+    vec3d *ret = NULL, *longer; /* reallocated every line */
        
     fpp = fopen (filename, "r");
     if (! fpp) {
@@ -177,7 +186,12 @@ vec3d* read_calblock(int *num_points, char* filename) {
     while (fscanf(fpp, "%d %lf %lf %lf\n", &(dummy),&(fix[0]),
             &(fix[1]),&(fix[2])) == 4) 
     {
-        ret = (vec3d *) realloc(ret, (k + 1) * sizeof(vec3d));
+        longer = (vec3d *) realloc(ret, (k + 1) * sizeof(vec3d));
+        if (longer == NULL) {
+            optv_set_memory_error("Out of memory allocating the calibration points.");
+            goto handle_error;
+        }
+        ret = longer;
         vec_copy(ret[k], fix);
         k++;
     }
