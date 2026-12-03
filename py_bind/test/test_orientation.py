@@ -326,6 +326,49 @@ class TestGradientDescent(unittest.TestCase):
         np.testing.assert_array_almost_equal(
             self.cal.get_pos(), self.orig_cal.get_pos(),
             decimal=3)
-        
+
+    def test_full_calibration_distortion(self):
+        """
+        The distortion and affine parameters are found. They used to count
+        twice in the fit, which then failed, or gave them half their size.
+        """
+        ref_pts = np.array([a.flatten() for a in np.meshgrid(
+            np.r_[-10:50:7j], np.r_[-20:20:6j], np.r_[-15:15:3j])]).T
+
+        radial, decentering, affine = (np.r_[1e-5, 1e-7, 0.],
+            np.r_[2e-5, -1e-5], np.r_[1.001, 5e-4])
+        self.cal.set_radial_distortion(radial)
+        self.cal.set_decentering(decentering)
+        self.cal.set_affine_trans(affine)
+        targets = convert_arr_metric_to_pixel(image_coordinates(
+            ref_pts, self.cal, self.control.get_multimedia_params()),
+            self.control)
+        self.assertTrue(np.all(targets > 0) and np.all(targets[:,0] < 1280)
+            and np.all(targets[:,1] < 1024))
+
+        target_array = TargetArray(len(targets))
+        for i in range(len(targets)):
+            target_array[i].set_pnr(i)
+            target_array[i].set_pos(targets[i])
+
+        self.cal.set_radial_distortion(np.zeros(3))
+        self.cal.set_decentering(np.zeros(2))
+        self.cal.set_affine_trans(np.r_[1., 0.])
+        self.cal.set_pos(self.cal.get_pos() + np.r_[2., 0., -3.])
+
+        full_calibration(self.cal, ref_pts, target_array, self.control,
+            ['cc', 'xh', 'yh', 'k1', 'k2', 'p1', 'p2', 'scale', 'shear'])
+
+        np.testing.assert_allclose(self.cal.get_radial_distortion()[:2],
+            radial[:2], rtol=0.01)
+        np.testing.assert_allclose(self.cal.get_decentering(), decentering,
+            rtol=0.01)
+        np.testing.assert_allclose(self.cal.get_affine()[0] - 1,
+            affine[0] - 1, rtol=0.01)
+        np.testing.assert_allclose(self.cal.get_affine()[1], affine[1],
+            rtol=0.01)
+        np.testing.assert_allclose(self.cal.get_pos(), self.orig_cal.get_pos(),
+            atol=1e-3)
+
 if __name__ == "__main__":
     unittest.main()
