@@ -106,9 +106,9 @@ wrote out of bounds there, and gave no message up to 0.04. Results here don't
 depend on the candidate limit, as no search has more than 65 candidates.
 
 Whole chain on an Apple M-series laptop core, 20 mm deep: 142,049 targets per
-camera match in 20 s (0.6 GB) and 5 steps track in 148 s (`trackcorr`) or 191 s
+camera match in 20 s (0.6 GB) and 5 steps track in 148 s (`trackcorr`) or 3.7 s
 (`track3d`), 0.5 GB. 2^18 = 262,144 on 1478 x 1478 pixels match in 44 s (1.1
-GB) and track in 497 s (0.9 GB).
+GB) and track in 497 s (`trackcorr`) or 6.8 s (`track3d`), 0.9 GB.
 
 Deeper volumes and wider search zones have more candidates. 142,049 targets, 60
 mm deep:
@@ -139,6 +139,23 @@ correspondences, first step, displacements up to 8 pixels:
 | 0.025 | 0.935 | 1.000 | 1.000 | 0.460 | 0.916 |
 | 0.040 | 0.780 | 0.986 | 1.000 | 0.294 | 0.876 |
 
+### Run time of `track3d`
+
+Until 0.4.0rc3, `track3d_loop` compared each particle with every particle of
+the next frame, and in its second step with every particle of the current
+frame, so its run time grew with the square of their number. Since 0.4.0rc4 it
+sorts the particles of each frame into boxes at least as large as the search
+box and looks only at the boxes around a position (C: `track3d_link_frames()`).
+The results are the same: identical files in simulated scenes of up to 142,049
+targets per camera, and in 4000 random cases compared with the earlier code.
+
+5 steps, same scenes and machine as above:
+
+| Targets per camera | 0.4.0rc3 | 0.4.0rc4 | Memory |
+|---|---|---|---|
+| 142,049 | 159 s | 3.7 s | 0.5 GB |
+| 262,144 | not run | 6.8 s | 0.9 GB |
+
 ## Checked input
 
 Input that used to make the library read or write out of bounds is refused: in
@@ -168,7 +185,8 @@ Python code works as before. Compared to 0.3.2 (`master`, 41f8b5b):
   The test suite of pyptv gives the same results, file by file (240 tests).
 * CPU time relative to 0.3.2, in particular for few targets: detection 0.99-1.00,
   matching 0.74-0.95, reading targets 1.02-1.06, tracking 1.02-1.04
-  (`trackcorr`) and 1.00-1.01 (`track3d`).
+  (`trackcorr`) and 1.00-1.01 (`track3d`). With many particles `track3d` is
+  much faster, see "Run time of `track3d`".
 
 Results that are different because they were wrong:
 
@@ -244,8 +262,6 @@ the file once now.
   `set_candidate_limit()` if there are many.
 * The search cannot be interrupted, and each growth of the clique buffer
   restarts it.
-* `track3d_loop()` compares every particle with every other, so its run time
-  grows with the square of their number.
 * An empty frame counts as -1 particles in the averages printed by tracking and
   in the header of its results file, as it always did.
 * If the disk fills up while a targets file is written, it is left incomplete.
