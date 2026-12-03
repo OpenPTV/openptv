@@ -205,6 +205,11 @@ Results that are different because they were wrong:
   written over its targets file. It has its own targets now, so that particles
   may be added to it.
 * `preprocess_image()` ignored `output_img`.
+* `orient()` / `full_calibration()` with any of `k1`, `k2`, `k3`, `p1`, `p2`,
+  `scale`, `shear`: these parameters counted twice in the fit. It mostly failed
+  ("Orientation iteration failed"), and where it converged they were about
+  half their size. A calibration that fits none of them and starts with none
+  is unchanged. `.addpar` files made with them are worth recalibrating.
 
 What is an error now, and was silent or a crash: see "Checked input". Also, in
 tracking: results that can't be written, and files that are truncated or not in

@@ -430,6 +430,145 @@ START_TEST(test_orient_tilted_glass)
 }
 END_TEST
 
+/* orient() fits the distortion and affine parameters. It once removed them
+   from the detected points as well as adding them to the projection that
+   these are compared with, so they counted twice: every step was twice too
+   large, the iteration flipped back and forth and failed, and where it did
+   converge the parameters were half their size. Here the camera has all of
+   them, the start none, and the image points are exact. */
+START_TEST(test_orient_distortion)
+{
+    Calibration *cal, truth;
+    control_par *cpar;
+    orient_par *opar;
+    vec3d fix[126];
+    target pix[126];
+    double sigmabeta[20], *resi, xp, yp, x0, y0, err, max_err = 0;
+    double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+    int i, ix, iy, iz, n = 0;
+
+    for (ix = 0; ix < 7; ix++)
+        for (iy = 0; iy < 6; iy++)
+            for (iz = 0; iz < 3; iz++)
+                vec_set(fix[n++], -68 + 10 * ix, -20 + 8 * iy, -15 + 15 * iz);
+
+    fail_if((cal = read_calibration("testing_fodder/cal/sym_cam1.tif.ori",
+        "testing_fodder/cal/cam1.tif.addpar", NULL)) == NULL);
+    fail_if((cpar = read_control_par("testing_fodder/parameters/ptv.par")) == NULL);
+    fail_if((opar = read_orient_par("testing_fodder/parameters/orient.par")) == NULL);
+
+    cal->added_par.k1 = 1e-5;
+    cal->added_par.k2 = 1e-7;
+    cal->added_par.k3 = 0;
+    cal->added_par.p1 = 2e-5;
+    cal->added_par.p2 = -1e-5;
+    cal->added_par.scx = 1.001;
+    cal->added_par.she = 5e-4;
+    truth = *cal;
+
+    for (i = 0; i < n; i++) {
+        img_coord(fix[i], cal, cpar->mm, &xp, &yp);
+        metric_to_pixel(&(pix[i].x), &(pix[i].y), xp, yp, cpar);
+        pix[i].pnr = i;
+        xmin = fmin(xmin, pix[i].x); xmax = fmax(xmax, pix[i].x);
+        ymin = fmin(ymin, pix[i].y); ymax = fmax(ymax, pix[i].y);
+    }
+    /* The points must spread over the image to determine the distortion. */
+    ck_assert_msg(xmin > 0 && xmax < cpar->imx && ymin > 0 && ymax < cpar->imy
+        && xmax - xmin > 0.5 * cpar->imx && ymax - ymin > 0.5 * cpar->imy,
+        "points cover x %.0f-%.0f, y %.0f-%.0f\n", xmin, xmax, ymin, ymax);
+
+    cal->added_par.k1 = cal->added_par.k2 = 0;
+    cal->added_par.p1 = cal->added_par.p2 = 0;
+    cal->added_par.scx = 1;
+    cal->added_par.she = 0;
+    cal->ext_par.x0 += 2;
+    cal->ext_par.z0 -= 3;
+    cal->ext_par.phi += 0.01;
+
+    opar->ccflag = opar->xhflag = opar->yhflag = 1;
+    opar->k1flag = opar->k2flag = opar->p1flag = opar->p2flag = 1;
+    opar->scxflag = opar->sheflag = 1;
+    resi = orient(cal, cpar, n, fix, pix, opar, sigmabeta);
+    ck_assert_msg(resi != NULL, "orient() did not converge\n");
+    free(resi);
+
+    for (i = 0; i < n; i++) {
+        img_coord(fix[i], cal, cpar->mm, &xp, &yp);
+        metric_to_pixel(&x0, &y0, xp, yp, cpar);
+        err = hypot(x0 - pix[i].x, y0 - pix[i].y);
+        if (err > max_err) max_err = err;
+    }
+    ck_assert_msg(max_err < 1e-3, "projection off by up to %g pixel\n", max_err);
+
+    ck_assert_msg(fabs(cal->added_par.k1 / truth.added_par.k1 - 1) < 0.01,
+        "k1 = %g, not %g\n", cal->added_par.k1, truth.added_par.k1);
+    ck_assert_msg(fabs(cal->added_par.k2 / truth.added_par.k2 - 1) < 0.01,
+        "k2 = %g, not %g\n", cal->added_par.k2, truth.added_par.k2);
+    ck_assert_msg(fabs(cal->added_par.p1 / truth.added_par.p1 - 1) < 0.01,
+        "p1 = %g, not %g\n", cal->added_par.p1, truth.added_par.p1);
+    ck_assert_msg(fabs(cal->added_par.p2 / truth.added_par.p2 - 1) < 0.01,
+        "p2 = %g, not %g\n", cal->added_par.p2, truth.added_par.p2);
+    ck_assert_msg(fabs((cal->added_par.scx - 1) / (truth.added_par.scx - 1) - 1)
+        < 0.01, "scx = %.7f, not %.7f\n", cal->added_par.scx,
+        truth.added_par.scx);
+    ck_assert_msg(fabs(cal->added_par.she / truth.added_par.she - 1) < 0.01,
+        "she = %g, not %g\n", cal->added_par.she, truth.added_par.she);
+    ck_assert_msg(fabs(cal->int_par.cc - truth.int_par.cc) < 1e-3
+        && fabs(cal->ext_par.x0 - truth.ext_par.x0) < 1e-3
+        && fabs(cal->ext_par.z0 - truth.ext_par.z0) < 1e-3
+        && fabs(cal->ext_par.phi - truth.ext_par.phi) < 1e-6,
+        "cc %f x0 %f z0 %f phi %f\n", cal->int_par.cc, cal->ext_par.x0,
+        cal->ext_par.z0, cal->ext_par.phi);
+
+    free(cal);
+    free(opar);
+    free_control_par(cpar);
+}
+END_TEST
+
+/* Started at the true camera, a fit of k1 alone must stay there. With the
+   distortion counted twice it moved k1 to about half. */
+START_TEST(test_orient_distortion_stays)
+{
+    Calibration *cal;
+    control_par *cpar;
+    orient_par *opar;
+    vec3d fix[126];
+    target pix[126];
+    double sigmabeta[20], *resi, xp, yp;
+    int i, ix, iy, iz, n = 0;
+
+    for (ix = 0; ix < 7; ix++)
+        for (iy = 0; iy < 6; iy++)
+            for (iz = 0; iz < 3; iz++)
+                vec_set(fix[n++], -68 + 10 * ix, -20 + 8 * iy, -15 + 15 * iz);
+
+    fail_if((cal = read_calibration("testing_fodder/cal/sym_cam1.tif.ori",
+        "testing_fodder/cal/cam1.tif.addpar", NULL)) == NULL);
+    fail_if((cpar = read_control_par("testing_fodder/parameters/ptv.par")) == NULL);
+    fail_if((opar = read_orient_par("testing_fodder/parameters/orient.par")) == NULL);
+    cal->added_par.k1 = 1e-5;
+
+    for (i = 0; i < n; i++) {
+        img_coord(fix[i], cal, cpar->mm, &xp, &yp);
+        metric_to_pixel(&(pix[i].x), &(pix[i].y), xp, yp, cpar);
+        pix[i].pnr = i;
+    }
+
+    opar->k1flag = 1;
+    resi = orient(cal, cpar, n, fix, pix, opar, sigmabeta);
+    ck_assert_msg(resi != NULL, "orient() did not converge\n");
+    free(resi);
+    ck_assert_msg(fabs(cal->added_par.k1 / 1e-5 - 1) < 1e-4,
+        "k1 moved from 1e-05 to %g\n", cal->added_par.k1);
+
+    free(cal);
+    free(opar);
+    free_control_par(cpar);
+}
+END_TEST
+
 
 Suite* orientation_suite(void) {
     Suite *s = suite_create ("Orientation");
@@ -446,6 +585,8 @@ Suite* orientation_suite(void) {
     tc = tcase_create ("Orientation");
     tcase_add_test(tc, test_orient);
     tcase_add_test(tc, test_orient_tilted_glass);
+    tcase_add_test(tc, test_orient_distortion);
+    tcase_add_test(tc, test_orient_distortion_stays);
     suite_add_tcase (s, tc);
 
     return s;

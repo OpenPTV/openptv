@@ -389,11 +389,16 @@ double* orient (Calibration* cal_in, control_par *cpar, int nfix, vec3d fix[],
             case 3: if ((i % 3) == 0)  continue;  break;
         }
 
-        /* get metric flat-image coordinates of the detected point */
+        /* Metric coordinates of the detected point, as detected. The
+           projection below, img_coord(), includes the distortion and affine
+           parameters, and so do the derivatives X[][9..15]. Removing them
+           from the detected point as well counted them twice: each step was
+           twice too large, the iteration flipped back and forth, and where
+           it converged they came out half their size. */
         pixel_to_metric (&xc, &yc, pix[i].x, pix[i].y, cpar);
-        correct_brown_affin (xc, yc, cal->added_par, &xc, &yc);
 
-        /* Projected 2D position on sensor of corresponding known point */
+        /* Projected 2D position on sensor of corresponding known point,
+           distorted */
         rotation_matrix(&(cal->ext_par));
         img_coord (fix[i], cal, cpar->mm, &xp, &yp);
 
