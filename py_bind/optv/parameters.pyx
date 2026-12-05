@@ -796,7 +796,7 @@ cdef class TargetParams:
         Arguments (all optional):
         int discont - maximum discontinuity parameter.
         gvthresh - sequence, per-camera grey-level threshold beneath which a 
-            pixel is not considered. Currently limited to 4 cameras.
+            pixel is not considered.
         pixel_count_bounds - tuple, min and max number of pixels in a target.
         xsize_bounds, ysize_bounds - each a tuple, min and max size of target
             in the respective dimension.
@@ -805,8 +805,12 @@ cdef class TargetParams:
         """
         if gvthresh is None:
             gvthresh = [0] * 4
-        
-        self._targ_par = <target_par *> malloc(sizeof(target_par))
+        if len(gvthresh) < 1:
+            raise ValueError("gvthresh must contain at least one threshold")
+
+        self._targ_par = new_target_par(len(gvthresh))
+        if self._targ_par == NULL:
+            raise MemoryError("Could not allocate target parameters")
         
         self.set_max_discontinuity(discont)
         self.set_grey_thresholds(gvthresh)
@@ -822,28 +826,30 @@ cdef class TargetParams:
     def set_max_discontinuity(self, int discont):
         self._targ_par.discont = discont
     
-    def get_grey_thresholds(self, num_cams=4, copy=True):
+    def get_grey_thresholds(self, num_cams=None, copy=True):
         """
-        Get the first ``num_cams`` (up to 4) per-camera grey-level thresholds.
-        
+        Get the first ``num_cams`` per-camera grey-level thresholds.
+
         Arguments:
-        num_cams - the number of cameras to get. Currently cannot exceed 4
-            (raises ValueError). Default is 4.
+        num_cams - the number of cameras to get. Defaults to all thresholds
+            allocated for this object and cannot exceed that number.
         copy - if True, return a copy of the underlying array. This way the 
             original is safe.
         """
-        if not 0 <= num_cams <= 4:
-            raise ValueError("There are 4 grey-level thresholds.")
+        if num_cams is None:
+            num_cams = self._targ_par.num_cams
+        if not 0 <= num_cams <= self._targ_par.num_cams:
+            raise ValueError("num_cams must be between 0 and the allocated threshold count.")
         return wrap_1d_c_arr_as_ndarray(self, num_cams, NPY_INT, 
             self._targ_par.gvthres, (1 if copy else 0))
         
     def set_grey_thresholds(self, gvthresh):
         """
         Arguments:
-        gvthresh - a sequence of at most 4 ints.
+        gvthresh - a sequence no longer than the allocated threshold array.
         """
-        if len(gvthresh) > 4:
-            raise ValueError("Can't store more than 4 grey-level thresholds.")
+        if len(gvthresh) > self._targ_par.num_cams:
+            raise ValueError("Can't store more thresholds than the allocated camera count.")
         
         for gvx in xrange(len(gvthresh)):
             self._targ_par.gvthres[gvx] = gvthresh[gvx]
@@ -929,11 +935,12 @@ cdef class TargetParams:
         # Get a pointer to the underlying buffer
         cdef char* c_filename = <char*><char*>self._filename_bytes
         
-        free(self._targ_par)
-        self._targ_par = read_target_par(c_filename)
+        num_cams = self._targ_par.num_cams
+        free_target_par(self._targ_par)
+        self._targ_par = read_target_par(c_filename, num_cams)
         
         if self._targ_par == NULL:
             raise IOError("Problem reading target recognition parameters.")
     
     def __dealloc__(self):
-        free(self._targ_par)
+        free_target_par(self._targ_par)

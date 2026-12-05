@@ -72,8 +72,9 @@ void free_control_par(control_par *cp);
 
 /* Parameters for target recognition */
 typedef struct {
+    int num_cams;
     int discont;
-    int gvthres[4];
+    int *gvthres;
     int nnmin, nnmax;
     int nxmin, nxmax;
     int nymin, nymax;
@@ -81,10 +82,15 @@ typedef struct {
     int cr_sz;
 } target_par;
 
-/* Reads target recognition parameters from file.
- * Parameter: filename - the absolute/relative path to file from which the parameters will be read.
- * Returns: pointer to a new target_par structure. */
-target_par* read_target_par(char *filename);
+/* Creates target parameters with room for num_cams grey thresholds. */
+target_par* new_target_par(int num_cams);
+
+/* Frees target parameters and their dynamically allocated threshold array. */
+void free_target_par(target_par *targ);
+
+/* Reads the legacy four-threshold target parameter format, retaining the
+ * first num_cams thresholds. Returns a new target_par structure. */
+target_par* read_target_par(char *filename, int num_cams);
 
 /* Checks deep equality between two target_par structure variables.
  * Returns 1 for equality, 0 otherwise.*/
