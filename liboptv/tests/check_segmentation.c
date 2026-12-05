@@ -27,7 +27,7 @@ START_TEST(test_peak_fit)
 
 
     target_par targ_par= { 
-        .gvthres = {250, 100, 20, 20}, 
+        .num_cams = 4, .gvthres = (int[]){250, 100, 20, 20},
         .discont = 5,
         .nnmin = 1, .nnmax = 10,
         .nxmin = 1, .nxmax = 10,
@@ -80,7 +80,7 @@ START_TEST(test_targ_rec)
 
 
     target_par targ_par= { 
-        .gvthres = {250, 100, 20, 20}, 
+        .num_cams = 4, .gvthres = (int[]){250, 100, 20, 20},
         .discont = 5,
         .nnmin = 1, .nnmax = 10,
         .nxmin = 1, .nxmax = 10,
@@ -130,7 +130,7 @@ START_TEST(test_many_targets)
     target *pix = NULL;
     control_par cpar = { .imx = 700, .imy = 700 };
     target_par targ_par = { 
-        .gvthres = {250, 100, 20, 20}, .discont = 5,
+        .num_cams = 4, .gvthres = (int[]){250, 100, 20, 20}, .discont = 5,
         .nnmin = 1, .nnmax = 10, .nxmin = 1, .nxmax = 10,
         .nymin = 1, .nymax = 10, .sumg_min = 12, .cr_sz = 13 };
     
@@ -162,7 +162,7 @@ START_TEST(test_segmentation_budget)
     target *pix = NULL;
     control_par cpar = { .imx = 200, .imy = 200 };
     target_par targ_par = { 
-        .gvthres = {250, 100, 20, 20}, .discont = 5,
+        .num_cams = 4, .gvthres = (int[]){250, 100, 20, 20}, .discont = 5,
         .nnmin = 1, .nnmax = 10, .nxmin = 1, .nxmax = 10,
         .nymin = 1, .nymax = 10, .sumg_min = 12, .cr_sz = 13 };
     
@@ -184,7 +184,7 @@ START_TEST(test_into_buffer_of_given_size)
 {
     int imx = 64, i, which, n;
     unsigned char *img = (unsigned char *) calloc(imx*imx, 1);
-    target_par par = {5, {50, 50, 50, 50}, 1, 50, 1, 20, 1, 20, 1, 1};
+    target_par par = {.num_cams = 4, .discont = 5, .gvthres = (int[]){50, 50, 50, 50}, .nnmin = 1, .nnmax = 50, .nxmin = 1, .nxmax = 20, .nymin = 1, .nymax = 20, .sumg_min = 1, .cr_sz = 1};
     control_par *cpar = new_control_par(1);
     target buf[30];
     
@@ -217,7 +217,7 @@ START_TEST(test_large_image)
 {
     int which, turn, n, imx, imy, x, y;
     unsigned char *img;
-    target_par par = {5, {50, 50, 50, 50}, 1, 50, 1, 20, 1, 20, 1, 1};
+    target_par par = {.num_cams = 4, .discont = 5, .gvthres = (int[]){50, 50, 50, 50}, .nnmin = 1, .nnmax = 50, .nxmin = 1, .nxmax = 20, .nymin = 1, .nymax = 20, .sumg_min = 1, .cr_sz = 1};
     control_par *cpar = new_control_par(1);
     target *t;
     
@@ -252,7 +252,7 @@ START_TEST(test_budget_is_of_the_total)
 {
     int imx = 400, i, n, which;
     unsigned char *img = (unsigned char *) calloc(imx*imx, 1);
-    target_par par = {5, {50, 50, 50, 50}, 1, 50, 1, 20, 1, 20, 1, 1};
+    target_par par = {.num_cams = 4, .discont = 5, .gvthres = (int[]){50, 50, 50, 50}, .nnmin = 1, .nnmax = 50, .nxmin = 1, .nxmax = 20, .nymin = 1, .nymax = 20, .sumg_min = 1, .cr_sz = 1};
     control_par *cpar = new_control_par(1);
     target *t;
     size_t limit, needed, before = optv_mem_reserved();

@@ -221,8 +221,8 @@ static int targ_rec_impl (unsigned char *img, target_par *targ_par, int xmin,
     imx = cpar->imx;
     imy = cpar->imy;
 
-    if (num_cam < 0 || num_cam > 3) {
-        optv_set_error("Target recognition is for cameras 0 to 3 and not %d.",
+    if (num_cam < 0 || num_cam > 3 || num_cam >= targ_par->num_cams) {
+        optv_set_error("Target recognition camera %d is outside the available target thresholds.",
             num_cam);
         return -1;
     }
@@ -483,8 +483,8 @@ static int peak_fit_impl (unsigned char *img, target_par *targ_par, int xmin,
     imx = cpar->imx;
     imy = cpar->imy;
 
-    if (num_cam < 0 || num_cam > 3) {
-        optv_set_error("Target recognition is for cameras 0 to 3 and not %d.",
+    if (num_cam < 0 || num_cam > 3 || num_cam >= targ_par->num_cams) {
+        optv_set_error("Target recognition camera %d is outside the available target thresholds.",
             num_cam);
         return -1;
     }

@@ -540,82 +540,143 @@ int compare_mm_np(mm_np *mm_np1, mm_np *mm_np2)
 	return 1;
 }
 
-/* Reads target recognition parameters from file.
- * Parameter: filename - the absolute/relative path to file from which the parameters 
-              will be read.
- * Returns: pointer to a new target_par structure.
- */
-target_par* read_target_par(char *filename) {
+/* Creates target parameters and allocates the per-camera threshold array. */
+target_par* new_target_par(int num_cams) {
     target_par *ret;
 
-    FILE * file = fopen(filename, "r");
+    if (num_cams < 1) {
+        optv_set_error("Number of cameras must be positive, got %d.", num_cams);
+        return NULL;
+    }
+
+    ret = (target_par *) calloc(1, sizeof(target_par));
+    if (ret == NULL) goto nomem;
+
+    ret->gvthres = (int *) calloc(num_cams, sizeof(int));
+    if (ret->gvthres == NULL) goto nomem;
+
+    ret->num_cams = num_cams;
+    return ret;
+
+nomem:
+    optv_set_memory_error("Out of memory allocating target parameters.");
+    free_target_par(ret);
+    return NULL;
+}
+
+/* Frees a target_par and its dynamically allocated threshold array. */
+void free_target_par(target_par *targ) {
+    if (targ == NULL) return;
+    free(targ->gvthres);
+    free(targ);
+}
+
+/* Reads target recognition parameters from the legacy four-value format.
+ * Only the first num_cams thresholds are retained.
+ */
+target_par* read_target_par(char *filename, int num_cams) {
+    target_par *ret = NULL;
+    int *values = NULL;
+    size_t count = 0, capacity = 0;
+    int cam, file_cams, value;
+    int scan_result;
+
+    FILE *file = fopen(filename, "r");
     if (file == NULL) {
         printf("Could not open target recognition parameters file %s.\n", filename);
         return NULL;
     }
 
-    ret = malloc(sizeof(target_par));
-    if (ret == NULL) {
-        optv_set_memory_error("Out of memory allocating target parameters.");
-        fclose(file);
-        return NULL;
+    /* Read the whitespace-separated integers first.  A file contains nine
+       non-threshold values after its thresholds, so this also distinguishes
+       a legacy four-camera file from a file written for fewer cameras. */
+    while ((scan_result = fscanf(file, "%d", &value)) == 1) {
+        if (count == capacity) {
+            size_t new_capacity = capacity == 0 ? 16 : capacity * 2;
+            int *new_values = (int *) realloc(values, new_capacity * sizeof(int));
+            if (new_values == NULL) {
+                optv_set_memory_error("Out of memory reading target parameters.");
+                goto read_error;
+            }
+            values = new_values;
+            capacity = new_capacity;
+        }
+        values[count++] = value;
     }
+    if (scan_result != EOF || count < 10)
+        goto read_error;
 
-    if (   !(fscanf(file, "%d", &ret->gvthres[0])==1)   /* threshold for binarization 1.image */
-        || !(fscanf(file, "%d", &ret->gvthres[1])==1)   /* threshold for binarization 2.image */
-        || !(fscanf(file, "%d", &ret->gvthres[2])==1)   /* threshold for binarization 3.image */
-        || !(fscanf(file, "%d", &ret->gvthres[3])==1)   /* threshold for binarization 4.image */
-        || !(fscanf(file, "%d", &ret->discont)==1)      /* max discontinuity */
-        || !(fscanf(file, "%d  %d", &ret->nnmin, &ret->nnmax)==2) /* min. and max. number of */
-        || !(fscanf(file, "%d  %d", &ret->nxmin, &ret->nxmax)==2) /* pixels per target,  */
-        || !(fscanf(file, "%d  %d", &ret->nymin, &ret->nymax)==2) /* abs, in x, in y     */
-        || !(fscanf(file, "%d", &ret->sumg_min)==1)               /* min. sumg */
-        || !(fscanf(file, "%d", &ret->cr_sz)==1))                 /* size of crosses */
-    {
-        printf("Error reading target recognition parameters from %s\n", filename);
-        free(ret);
-        fclose(file);
-        return NULL;
-    }
+    file_cams = (int) count - 9;
+    if (file_cams < 1 || file_cams < num_cams)
+        goto read_error;
 
+    ret = new_target_par(num_cams);
+    if (ret == NULL) goto read_error;
+
+    for (cam = 0; cam < num_cams; cam++)
+        ret->gvthres[cam] = values[cam];
+
+    ret->discont = values[file_cams];
+    ret->nnmin = values[file_cams + 1];
+    ret->nnmax = values[file_cams + 2];
+    ret->nxmin = values[file_cams + 3];
+    ret->nxmax = values[file_cams + 4];
+    ret->nymin = values[file_cams + 5];
+    ret->nymax = values[file_cams + 6];
+    ret->sumg_min = values[file_cams + 7];
+    ret->cr_sz = values[file_cams + 8];
+
+    free(values);
     fclose(file);
     return ret;
+
+read_error:
+    printf("Error reading target recognition parameters from %s\n", filename);
+    free(values);
+    free_target_par(ret);
+    fclose(file);
+    return NULL;
 }
 
 /* Checks deep equality between two target_par structure variables.
  * Returns 1 for equality, 0 otherwise.
  */
 int compare_target_par(target_par *targ1, target_par *targ2) {
-    return (   targ1->discont ==    targ2->discont
-            && targ1->gvthres[0] == targ2->gvthres[0]
-            && targ1->gvthres[1] == targ2->gvthres[1]
-            && targ1->gvthres[2] == targ2->gvthres[2]
-            && targ1->gvthres[3] == targ2->gvthres[3]
-            && targ1->nnmin ==      targ2->nnmin
-            && targ1->nnmax ==      targ2->nnmax
-            && targ1->nxmin ==      targ2->nxmin
-            && targ1->nxmax ==      targ2->nxmax
-            && targ1->nymin ==      targ2->nymin
-            && targ1->nymax ==      targ2->nymax
-            && targ1->sumg_min ==   targ2->sumg_min
-            && targ1->cr_sz ==      targ2->cr_sz);
+    int cam;
+
+    if (targ1->num_cams != targ2->num_cams
+            || targ1->discont != targ2->discont
+            || targ1->nnmin != targ2->nnmin
+            || targ1->nnmax != targ2->nnmax
+            || targ1->nxmin != targ2->nxmin
+            || targ1->nxmax != targ2->nxmax
+            || targ1->nymin != targ2->nymin
+            || targ1->nymax != targ2->nymax
+            || targ1->sumg_min != targ2->sumg_min
+            || targ1->cr_sz != targ2->cr_sz)
+        return 0;
+
+    for (cam = 0; cam < targ1->num_cams; cam++) {
+        if (targ1->gvthres[cam] != targ2->gvthres[cam])
+            return 0;
+    }
+    return 1;
 }
-/* Writes target_par structure contents to a file.
- * Parameters:
- * targ - a pointer to target_par structure that will be written to file
- * filename - pointer to char array representing the absolute/relative file name
- */
+
+/* Writes target_par structure contents to a file. */
 void write_target_par(target_par *targ, char *filename) {
+    int cam;
     FILE *file = fopen(filename, "w");
 
-    if (file == NULL)
+    if (file == NULL) {
         printf("Can't create file: %s\n", filename);
+        return;
+    }
 
-    fprintf(file, "%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
-            targ->gvthres[0],
-            targ->gvthres[1],
-            targ->gvthres[2],
-            targ->gvthres[3],
+    for (cam = 0; cam < targ->num_cams; cam++)
+        fprintf(file, "%d\n", targ->gvthres[cam]);
+
+    fprintf(file, "%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
             targ->discont,
             targ->nnmin,
             targ->nnmax,

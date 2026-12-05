@@ -44,15 +44,18 @@ cdef extern from "optv/parameters.h":
         mm_np *mm
     
     ctypedef struct target_par:
+        int num_cams
         int discont
-        int gvthres[4]    # grey value threshold per camera.
+        int *gvthres      # grey value threshold per camera.
         int nnmin, nnmax  # bounds for number of pixels in target.
         int nxmin, nxmax  # same in x dimension.
         int nymin, nymax  # same in y dimension.
         int sumg_min      # minimal sum of grey values in target.
         int cr_sz         # correspondence parameter.
-    
-    target_par* read_target_par(char* filename)
+
+    target_par* new_target_par(int num_cams)
+    void free_target_par(target_par *targ)
+    target_par* read_target_par(char* filename, int num_cams)
     control_par* read_control_par(char* filename)
 
     # Add these function declarations
